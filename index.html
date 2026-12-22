@@ -361,7 +361,7 @@ select,.btn,.save-row input{height:44px;border-radius:10px;border:0;background:v
 .back{justify-self:start;display:flex;align-items:center;gap:4px;min-height:44px;padding:0;border:0;background:none;color:var(--amber);font-size:16px;font-weight:600}
 .strip{background:none;box-shadow:none;padding:0}.strip .lcdsel{flex:1 1 100%;font-size:16px;background:var(--panel2);box-shadow:none;text-shadow:none}
 [class*="th-"]{--pl:var(--panel);--pl2:var(--panel);--ink:var(--fg);--ink2:var(--muted);--cap1:#5a616e;--cap2:#3f4550;--capl:#fff;--arc:var(--led)}
-.th-master{--led:#ffc24b}.th-tune{--led:var(--voice)}
+.th-master{--led:#ffc24b}.th-tune{--led:var(--voice)}.th-denoise{--led:#6fe3c4}.th-dereverb{--led:#c3a4ff}
 .face{background:var(--panel);box-shadow:none;border-radius:16px;padding:18px 14px 20px;gap:20px;grid-template-columns:minmax(0,1fr)}.face::before,.rule,.fp-brand,.fp-model{display:none}.face.byp{filter:none;opacity:.6}
 .fp-top{padding:0}.fp-title{margin:0;font-size:19px;font-weight:700;flex:1}.led,.led.on{box-shadow:none}
 .sec-t{font-size:14px;letter-spacing:0;text-transform:none;font-weight:600;justify-content:center}.sec-t::before,.sec-t::after{display:none}
@@ -1114,7 +1114,71 @@ function DSPModule(){
     take(){const v=this.live&&this.voiced;return {v,m:this.m,o:this.m+this.corr+(this.p?this.p.trans:0),n:v?this.tgt:null};}
   }
 
-  const CLS={eq:EQ,comp:Comp,gate:Gate,deess:DeEss,sat:Sat,trans:Trans,reverb:Reverb,delay:Delay,chorus:Chorus,width:Width};
+  /* shared frame-by-frame spectral processor: 512-sample frames, 75% overlap, about 11 ms of delay */
+  function makeFFT(N){
+    const rev=new Uint16Array(N),cs=new Float32Array(N/2),sn=new Float32Array(N/2),b=Math.round(Math.log2(N));
+    for(let i=0;i<N;i++){let r=0;for(let k=0;k<b;k++)if(i>>k&1)r|=1<<(b-1-k);rev[i]=r;}
+    for(let i=0;i<N/2;i++){cs[i]=Math.cos(2*Math.PI*i/N);sn[i]=Math.sin(2*Math.PI*i/N);}
+    return function(re,im,inv){
+      for(let i=0;i<N;i++){const j=rev[i];if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t;}}
+      const sg=inv?1:-1;
+      for(let h=1;h<N;h<<=1){const st=N/(h<<1);for(let i=0;i<N;i+=h<<1)for(let j=0,k=0;j<h;j++,k+=st){const a=i+j,c=a+h,wr=cs[k],wi=sg*sn[k],x=re[c]*wr-im[c]*wi,y=re[c]*wi+im[c]*wr;re[c]=re[a]-x;im[c]=im[a]-y;re[a]+=x;im[a]+=y;}}
+      if(inv){const q=1/N;for(let i=0;i<N;i++){re[i]*=q;im[i]*=q;}}
+    };
+  }
+  class Spec{
+    constructor(sr){
+      this.sr=sr;const N=this.N=512,H=this.H=128,K=this.K=N/2+1;this.fft=makeFFT(N);
+      this.win=new Float32Array(N);for(let i=0;i<N;i++)this.win[i]=Math.sqrt(0.5-0.5*Math.cos(2*Math.PI*i/N));
+      const f=()=>new Float32Array(N);this.iL=f();this.iR=f();this.oL=f();this.oR=f();this.aL=f();this.bL=f();this.aR=f();this.bR=f();
+      this.rL=new Float32Array(H);this.rR=new Float32Array(H);this.c=0;
+      this.P=new Float32Array(K);this.Ps=new Float32Array(K);this.t=new Float32Array(K).fill(1);this.g=new Float32Array(K).fill(1);this.rel=0.2;this.red=0;this.mx=0;
+      this.init();
+    }
+    process(L,R,n){
+      const N=this.N,H=this.H,o=N-H,iL=this.iL,iR=this.iR,rL=this.rL,rR=this.rR;let c=this.c;
+      for(let i=0;i<n;i++){iL[o+c]=L[i];iR[o+c]=R[i];L[i]=rL[c];R[i]=rR[c];if(++c===H){this.frame();c=0;}}
+      this.c=c;
+    }
+    frame(){
+      const N=this.N,H=this.H,K=this.K,w=this.win,aL=this.aL,bL=this.bL,aR=this.aR,bR=this.bR,P=this.P,t=this.t,g=this.g;
+      for(let i=0;i<N;i++){aL[i]=this.iL[i]*w[i];bL[i]=0;aR[i]=this.iR[i]*w[i];bR[i]=0;}
+      this.fft(aL,bL,false);this.fft(aR,bR,false);
+      for(let k=0;k<K;k++){const x=(aL[k]+aR[k])*0.5,y=(bL[k]+bR[k])*0.5;P[k]=x*x+y*y;}
+      this.gains(P,t);
+      let sum=0;const rel=this.rel;
+      for(let k=0;k<K;k++){const s=k>0&&k<K-1?(t[k-1]+2*t[k]+t[k+1])*0.25:t[k];g[k]+=(s-g[k])*(s>g[k]?0.5:rel);sum+=g[k]<1?g[k]:1;}
+      for(let k=0;k<K;k++){const q=g[k],j=(N-k)&(N-1);aL[k]*=q;bL[k]*=q;aR[k]*=q;bR[k]*=q;if(j!==k){aL[j]*=q;bL[j]*=q;aR[j]*=q;bR[j]*=q;}}
+      this.fft(aL,bL,true);this.fft(aR,bR,true);
+      const oL=this.oL,oR=this.oR;for(let i=0;i<N;i++){oL[i]+=aL[i]*w[i]*0.5;oR[i]+=aR[i]*w[i]*0.5;}
+      for(let i=0;i<H;i++){this.rL[i]=oL[i];this.rR[i]=oR[i];}
+      oL.copyWithin(0,H);oR.copyWithin(0,H);oL.fill(0,N-H);oR.fill(0,N-H);this.iL.copyWithin(0,H);this.iR.copyWithin(0,H);
+      const r=-DB(sum/K);if(r>this.mx)this.mx=r;
+    }
+    act(){const v=this.mx;this.mx=0;return v;}
+  }
+  /* noise reduction: learns the steady floor in every frequency by itself (the quietest level of the last second or two) and gates below it */
+  class Denoise extends Spec{
+    init(){const K=this.K;this.m1=new Float32Array(K).fill(1e9);this.m2=new Float32Array(K).fill(1e9);this.fc=0;this.W=Math.round(0.9*this.sr/this.H);}
+    set(p){this.p=p;this.fl=UN(-p.amount);this.a=p.sens*3.4;this.rel=clamp(this.H/(this.sr*Math.max(p.rel,5)/1000),0.02,0.7);}
+    gains(P,t){
+      const K=this.K,Ps=this.Ps,m1=this.m1,m2=this.m2,fl=this.fl,a=this.a;
+      for(let k=0;k<K;k++){const ps=Ps[k]=0.88*Ps[k]+0.12*P[k];if(ps<m1[k])m1[k]=ps;const nz=m1[k]<m2[k]?m1[k]:m2[k],v=1-a*nz/(ps+1e-14);t[k]=v>fl?v:fl;}
+      if(++this.fc>=this.W){this.fc=0;m2.set(m1);m1.fill(1e9);}
+    }
+  }
+  /* reverb reduction: what rang a moment ago and is still decaying is treated as the room, and turned down */
+  class DeReverb extends Spec{
+    init(){const K=this.K;this.D=Math.max(2,Math.round(0.035*this.sr/this.H));this.hist=new Float32Array(this.D*K);this.hi=0;this.late=new Float32Array(K);}
+    set(p){this.p=p;this.fl=UN(-p.depth);this.b=clamp(p.amount,0,1)*0.95;this.mk=1/Math.sqrt(1-this.b*0.9);this.cf=Math.exp(-this.H/(this.sr*Math.max(p.time,0.05)/3));this.rel=0.35;}
+    gains(P,t){
+      const K=this.K,Ps=this.Ps,late=this.late,h=this.hist,o=this.hi*K,cf=this.cf,b=this.b,fl=this.fl,mk=this.mk;
+      for(let k=0;k<K;k++){const ps=Ps[k]=0.6*Ps[k]+0.4*P[k],old=h[o+k];h[o+k]=ps;const l=late[k]=cf*late[k]+(1-cf)*old,v=1-b*l/(ps+1e-14);t[k]=(v>fl?v:fl)*mk;}
+      this.hi=(this.hi+1)%this.D;
+    }
+  }
+
+  const CLS={eq:EQ,comp:Comp,gate:Gate,deess:DeEss,sat:Sat,trans:Trans,reverb:Reverb,delay:Delay,chorus:Chorus,width:Width,denoise:Denoise,dereverb:DeReverb};
   class Engine{
     constructor(sr){
       this.sr=sr;this.inst={};this.chain=[];this.lim=new Limiter(sr);this.loud=new Loud(sr);this.limOn=true;
@@ -1275,7 +1339,7 @@ const RTYPES={room:{predelay:8,decay:0.7,size:0.7,damp:0.5},hall:{predelay:25,de
 const RNAME={room:'חדר',hall:'אולם',plate:'פלייט',chamber:'צ׳יימבר'};
 const SATNAME={tape:'טייפ',tube:'טיוב',clip:'קליפ'};
 const BCOL=['--b1','--b2','--b3','--b4','--b5','--b6'];
-const MODEL={eq:'EQ-6D',gate:'GATE-2',deess:'DS-1',sat:'TUBE-3',trans:'TS-2',reverb:'VERB-8',delay:'ECHO-5',chorus:'CHO-3',width:'UTIL-1'};
+const MODEL={eq:'EQ-6D',gate:'GATE-2',deess:'DS-1',sat:'TUBE-3',trans:'TS-2',reverb:'VERB-8',delay:'ECHO-5',chorus:'CHO-3',width:'UTIL-1',denoise:'NR-1',dereverb:'DRV-1'};
 const CMODEL={opto:'OPTO-2',fet:'FET-1',vca:'VCA-4'};
 const modelOf=i=>i.type==='comp'?CMODEL[i.p.model]:MODEL[i.type];
 const themeOf=i=>i.type==='comp'?'th-comp-'+i.p.model:'th-'+i.type;
@@ -1414,6 +1478,32 @@ const DEV={
     face:(i)=>{const a='@'+i.id+'.';return line(`<span class="ind"><i class="led on" id="lfoLed"></i>LFO</span>`,seg(a+'voices',[[1,'1 VOICE'],[2,'2'],[3,'3']],'קולות'))
       +krow(K(a+'rate','RATE',0.05,5,0.01,'hzf',1,'l'),K(a+'depth','DEPTH',0,1,0.01,'pct',0,'l'))
       +krow(K(a+'delay','DELAY',5,30,0.5,'ms',0,'m'),K(a+'width','WIDTH',0,1,0.01,'pct',0,'m'),K(a+'mix','MIX',0,1,0.01,'pct',0,'m'));}},
+  denoise:{name:'ניקוי רעשים',desc:'מוריד רעש רקע קבוע: מזגן, רחש, זמזום, רעש מצלמה',meter:{max:18},
+    hint:'המכשיר לומד לבד את רעש הרקע תוך שנייה או שתיים של ניגון, ומנמיך רק אותו. מתחילים מ־REDUCTION נמוך ומעלים עד שהרעש נעלם. אם הקול מתחיל להישמע "מימי", מורידים SENSITIVITY. מוסיף עיכוב של כ־11 אלפיות שנייה.',
+    def:()=>({amount:12,sens:1.5,rel:120}),
+    presets:[
+      ['עדין',{amount:8,sens:1.2,rel:150}],
+      ['רגיל',{amount:12,sens:1.5,rel:120}],
+      ['חזק',{amount:20,sens:2,rel:100}],
+      ['מזגן ורחש חדר',{amount:16,sens:1.8,rel:200}],
+      ['דיבור בחוץ',{amount:14,sens:1.6,rel:80}]],
+    sum:p=>`עד ${F.db(-p.amount)} · רגישות ${ISO(p.sens.toFixed(1))}`,
+    face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.ds,'NOISE REDUCTION')
+      +krow(K(a+'amount','REDUCTION',0,30,0.5,'db',0,'l'),K(a+'sens','SENSITIVITY',0.5,4,0.1,'q',0,'l'))
+      +krow(K(a+'rel','RELEASE',20,500,1,'ms',1,'m'));}},
+  dereverb:{name:'ניקוי ריברב',desc:'מקצר את ההד של החדר ומקרב את הקול',meter:{max:18},
+    hint:'מנמיך את הזנב שנשאר אחרי כל צליל. AMOUNT קובע כמה, TAIL מתאים לאורך ההד בחדר, ו־MAX CUT מגביל את ההנמכה. יותר מדי יגרום לצליל קטוע ויבש, אז מעלים בהדרגה. מוסיף עיכוב של כ־11 אלפיות שנייה.',
+    def:()=>({amount:0.5,time:0.5,depth:12}),
+    presets:[
+      ['עדין',{amount:0.35,time:0.4,depth:8}],
+      ['חדר קטן',{amount:0.5,time:0.3,depth:12}],
+      ['חדר גדול',{amount:0.6,time:0.8,depth:14}],
+      ['אולם',{amount:0.7,time:1.2,depth:16}],
+      ['יבש מאוד',{amount:0.85,time:0.6,depth:20}]],
+    sum:p=>`${F.pct(p.amount)} · זנב ${F.s(p.time)}`,
+    face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.ds,'REVERB REDUCTION')
+      +krow(K(a+'amount','AMOUNT',0,1,0.01,'pct',0,'l'),K(a+'time','TAIL',0.1,1.5,0.01,'s',1,'l'))
+      +krow(K(a+'depth','MAX CUT',3,24,0.5,'db',0,'m'));}},
   width:{name:'סטריאו ויוטיליטי',desc:'רוחב, בס במונו, פאן, פאזה וגיין',
     hint:'השדה מראה את רוחב הסטריאו ואת האיזון. BASS MONO שומר את הבס במרכז.',
     def:()=>({width:1,monoOn:false,monoBelow:120,gain:0,pan:0,polL:false,polR:false,mono:false}),
@@ -1428,7 +1518,7 @@ const DEV={
       +krow(K(a+'width','WIDTH',0,2,0.01,'pct',0,'l'),K(a+'pan','BALANCE',-1,1,0.01,'pan',0,'m'),K(a+'gain','GAIN',-24,24,0.5,'db',0,'m'),p.monoOn?K(a+'monoBelow','MONO BELOW',40,300,1,'hz',1,'m'):'')
       +line(sw(a+'monoOn','BASS MONO'),sw(a+'mono','MONO'),sw(a+'polL','Ø L','var(--led-r)'),sw(a+'polR','Ø R','var(--led-r)'));}}
 };
-const ORDER=['eq','comp','gate','deess','sat','trans','reverb','delay','chorus','width'];
+const ORDER=['eq','comp','denoise','dereverb','gate','deess','sat','trans','reverb','delay','chorus','width'];
 const MAXI=12;
 const KNOB_HINT=' כפתורים: גוררים למעלה או למטה, ולחיצה כפולה מחזירה לברירת המחדל.';
 
@@ -1562,7 +1652,7 @@ function updateSums(){
 }
 
 /* ---------- faceplate ---------- */
-const head=(title,model,on)=>`<div class="fp-top"><span class="fp-brand">KV</span><span class="fp-model">${model}</span><span class="fp-title">${esc(title)}</span><i class="led${on?' on':''}" title="${on?'פעיל':'עקוף'}"></i></div><div class="rule"></div>`;
+const head=(title,model,on,id)=>`<div class="fp-top"><span class="fp-brand">KV</span><span class="fp-model">${model}</span><span class="fp-title">${esc(title)}</span>${id?`<button type="button" class="swt" role="switch" aria-checked="${on}" data-byp="${id}" style="--voice:var(--led)" aria-label="${esc(title)} פעיל"></button>`:`<i class="led${on?' on':''}"></i>`}</div><div class="rule"></div>`;
 const curEQ=()=>{const i=byId(sel);return i&&i.type==='eq'?i:null;};
 function masterFace(){
   return `<div class="vupair"><div class="mtr">${vuSVG('vuL','vu')}<span class="mt">LEFT</span></div><div class="mtr">${vuSVG('vuR','vu')}<span class="mt">RIGHT</span></div></div>`
@@ -1577,12 +1667,12 @@ function renderEditor(){
   if(!inst&&fxSel!=='master'){sel=null;$('#app').classList.remove('fxedit');face.innerHTML='';$('#dTools').hidden=true;$('#hint').textContent='';return;}
   if(!inst){
     sel='master';$('#dTools').hidden=true;face.className='face th-master'+(P.master.on===false?' byp':'');
-    face.innerHTML=head('מאסטר ולימיטר','MASTER',P.master.on!==false)+masterFace();
+    face.innerHTML=head('מאסטר ולימיטר','MASTER',P.master.on!==false,'master')+masterFace();
     $('#hint').textContent='המתג "פעיל" ברשימת האפקטים מכבה את כל המאסטר: Input, Output והלימיטר. המתג LIMIT מכבה רק את הלימיטר, וה־Input וה־Output ממשיכים לשנות את העוצמה. ה־VU מכויל כך ש־0 = ‎−18 dBFS.'+KNOB_HINT;
   }else{
     const d=DEV[inst.type];if(inst.type==='eq'&&lastEqId!==inst.id){selBand=1;lastEqId=inst.id;}
     $('#dTools').hidden=false;face.className='face '+themeOf(inst)+(inst.bypass?' byp':'');
-    face.innerHTML=head(displayName(inst),modelOf(inst),!inst.bypass)+d.face(inst);
+    face.innerHTML=head(displayName(inst),modelOf(inst),!inst.bypass,inst.id)+d.face(inst);
     $('#hint').textContent=(typeof d.hint==='function'?d.hint(inst):d.hint)+KNOB_HINT;
     updatePresetSelect();
   }
@@ -1694,7 +1784,7 @@ document.addEventListener('click',e=>{
     const k=by.dataset.byp;let on;
     if(k==='master'){P.master.on=P.master.on===false;on=P.master.on;}
     else{const inst=byId(k);if(!inst)return;inst.bypass=!inst.bypass;on=!inst.bypass;}
-    by.setAttribute('aria-checked',String(on));by.closest('.unit').classList.toggle('off',!on);
+    by.setAttribute('aria-checked',String(on));const un=by.closest('.unit');if(un)un.classList.toggle('off',!on);else renderChain();
     if(sel===k)renderEditor();
     commit();return;
   }
@@ -2475,16 +2565,24 @@ function startTracks(t){
     const s=ctx.createBufferSource();s.buffer=tr.buf;s.connect(tr.tn);
     if(pos>=0)s.start(when,pos);else s.start(when-pos,0);tr.src=s;
   }
-  trkClock={c0:when,t0:t};
+  trkClock={c0:when,t0:t,r:1,s:when};
 }
-/* keeps the added channels locked to the picture: restarts them after a seek, a loop or drift over 60 ms */
+/* keeps the added channels with the picture. A phone reports the video position in jumpy steps, so a single reading is never trusted:
+   a real seek or loop (over half a second) restarts the channels at once; anything smaller is followed as a trend and corrected by
+   playing the channels a hair faster or slower, which cannot be heard, instead of restarting them, which can. */
 function syncTracks(now){
   if(!ctx||!TRACKS.length)return;
   if(!playing){if(trkClock)stopTracks();return;}
   if(trkClock&&now-lastTrkCheck<120)return;lastTrkCheck=now;
   const actual=curTime();
   if(!trkClock){startTracks(actual);return;}
-  if(Math.abs(trkClock.t0+(ctx.currentTime-trkClock.c0)-actual)>0.06)startTracks(actual);
+  const k=trkClock,t=ctx.currentTime,exp=k.t0+(t-k.c0)*k.r,d=exp-actual;
+  if(Math.abs(d)>0.5){startTracks(actual);return;}
+  k.e=k.e===undefined?d:k.e+(d-k.e)*0.15;
+  if(t-k.s<1)return;
+  if(Math.abs(k.e)>0.3){startTracks(actual);return;}
+  const r=Math.abs(k.e)>0.045?1-clampN(k.e*0.04,-0.006,0.006):1;
+  if(r!==k.r){k.t0=exp;k.c0=t;k.r=r;for(const tr of TRACKS)if(tr.src)try{tr.src.playbackRate.setTargetAtTime(r,t,0.05);}catch(_){}}
 }
 
 /* sync analysis: onset envelopes at 200 frames/s, FFT cross-correlation, then sub-millisecond refinement at 8 kHz */
