@@ -1,5 +1,5 @@
 /* offline support: the app shell is saved on first open; the separation engine (about 30MB) is saved the first time it is used */
-const V='kv-c5ad5c44';
+const V='kv-89b8f753';
 const SHELL=['./','./index.html','./manifest.webmanifest','./icon.png','./icon-180.png','./he.woff2','./la.woff2','./sep-worker.js','./ort-core.mjs'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>Promise.all(SHELL.map(u=>c.add(u).catch(()=>null)))).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==V&&x!=='kv-engine').map(x=>caches.delete(x)))).then(()=>self.clients.claim()));});
