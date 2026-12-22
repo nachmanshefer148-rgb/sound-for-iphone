@@ -361,7 +361,7 @@ select,.btn,.save-row input{height:44px;border-radius:10px;border:0;background:v
 .back{justify-self:start;display:flex;align-items:center;gap:4px;min-height:44px;padding:0;border:0;background:none;color:var(--amber);font-size:16px;font-weight:600}
 .strip{background:none;box-shadow:none;padding:0}.strip .lcdsel{flex:1 1 100%;font-size:16px;background:var(--panel2);box-shadow:none;text-shadow:none}
 [class*="th-"]{--pl:var(--panel);--pl2:var(--panel);--ink:var(--fg);--ink2:var(--muted);--cap1:#5a616e;--cap2:#3f4550;--capl:#fff;--arc:var(--led)}
-.th-master{--led:#ffc24b}.th-tune{--led:var(--voice)}.th-denoise{--led:#6fe3c4}.th-dereverb{--led:#c3a4ff}.th-declick{--led:#ffb86b}.th-dehum{--led:#8fd3ff}
+.th-master{--led:#ffc24b}.th-tune{--led:var(--voice)}.th-denoise{--led:#6fe3c4}.th-dereverb{--led:#c3a4ff}.th-declick{--led:#ffb86b}.th-leveler{--led:#9be36a}.th-exciter{--led:#ffe066}.th-mbcomp{--led:#5fe0b0}.th-phaser{--led:#d08cff}.th-trem{--led:#ff9ec4}.th-maxim{--led:#ff7a59}.th-dehum{--led:#8fd3ff}
 .face{background:var(--panel);box-shadow:none;border-radius:16px;padding:18px 14px 20px;gap:20px;grid-template-columns:minmax(0,1fr)}.face::before,.rule,.fp-brand,.fp-model{display:none}.face.byp{filter:none;opacity:.6}
 .fp-top{padding:0}.fp-title{margin:0;font-size:19px;font-weight:700;flex:1}.led,.led.on{box-shadow:none}
 .sec-t{font-size:14px;letter-spacing:0;text-transform:none;font-weight:600;justify-content:center}.sec-t::before,.sec-t::after{display:none}
@@ -1037,7 +1037,7 @@ function DSPModule(){
   class Tuner{
     constructor(sr){
       this.sr=sr;this.N=16384;this.M=this.N-1;this.bL=new Float32Array(this.N);this.bR=new Float32Array(this.N);this.w=0;
-      this.D=Math.round(sr*0.022);this.d=0;this.d2=0;this.fade=0;this.fLen=1;this.act=false;this.live=false;
+      this.D=Math.round(sr*0.03);this.n=0;this.ep=0;this.cnt=0;this.gOn=false;this.vm=0;this.vs=1-Math.exp(-1/(sr*0.006));this.G=[];for(let i=0;i<10;i++)this.G.push({on:false,c:0,j:0,P:1,a:1});this.d=0;this.d2=0;this.fade=0;this.fLen=1;this.act=false;this.live=false;
       this.dec=Math.max(1,Math.round(sr/12000));this.ds=sr/this.dec;this.x=new Float32Array(1024);this.xw=0;this.dc=0;
       this.f1=new Biquad();this.f2=new Biquad();const c=coefs('lp',1800,0,0.7071,sr);this.f1.set(c);this.f2.set(c);
       this.lin=new Float32Array(1024);this.df=new Float32Array(400);this.hop=Math.round(sr*0.005);this.hc=0;
@@ -1098,18 +1098,38 @@ function DSPModule(){
       }else if(++this.miss>2){this.voiced=false;this.rt=1;}
     }
     process(L,R,oL,oR,n){
-      const M=this.M,D=this.D;
+      const M=this.M,D=this.D,bL=this.bL,bR=this.bR,G=this.G,p=this.p;
       for(let i=0;i<n;i++){
-        const l=L[i],r=R[i];this.w=(this.w+1)&M;this.bL[this.w]=l;this.bR[this.w]=r;
+        const l=L[i],r=R[i];this.w=(this.w+1)&M;bL[this.w]=l;bR[this.w]=r;this.n++;
+        /* the untouched signal, a fixed 30 ms late */
+        let a=this.rd(bL,this.d),b=this.rd(bR,this.d);
+        if(this.fade>0){const k=this.fade/this.fLen,q=k*k*(3-2*k);a+=(this.rd(bL,this.d2)-a)*q;b+=(this.rd(bR,this.d2)-b)*q;this.fade--;}
         if(this.live){
           const y=this.f2.p(this.f1.p((l+r)*0.5));
           if(++this.dc>=this.dec){this.dc=0;this.x[this.xw]=y;this.xw=(this.xw+1)&1023;}
           if(++this.hc>=this.hop){this.hc=0;this.step();}
-          this.r+=(this.rt-this.r)*this.rs;const g=1-this.r;this.d+=g;if(this.fade>0)this.d2+=g;
-          else{const P=this.P;if(this.d<D-P*0.55)this.go(this.d+P,P*0.5);else if(this.d>D+P*0.55)this.go(this.d-P,P*0.5);}
-        }else this.r=1;
-        let a=this.rd(this.bL,this.d),b=this.rd(this.bR,this.d);
-        if(this.fade>0){const k=this.fade/this.fLen,q=k*k*(3-2*k);a+=(this.rd(this.bL,this.d2)-a)*q;b+=(this.rd(this.bR,this.d2)-b)*q;this.fade--;}
+          this.r+=(this.rt-this.r)*this.rs;
+          const ff=Math.pow(2,(p.formant||0)/12),want=this.voiced&&(Math.abs(this.r-1)>0.0015||ff!==1)?1:0;
+          this.vm+=(want-this.vm)*this.vs;
+          if(want&&!this.gOn){this.gOn=true;this.ep=this.n-D;this.cnt=0;}
+          if(this.gOn){
+            /* grains: two periods long, taken at one-period steps from the input, laid down at the corrected period */
+            const P=this.P<16?16:this.P,R0=this.n-D+P;while(this.ep+P<=R0)this.ep+=P;
+            if(--this.cnt<=0){
+              const hp=Math.round(P),reach=Math.ceil(hp*ff)+2;let c=Math.round(this.ep);while(c+reach>this.n)c-=hp;
+              for(let k=0;k<10;k++){const g=G[k];if(!g.on){g.on=true;g.c=c;g.j=-hp;g.P=hp;g.a=1/Math.sqrt(this.r);break;}}
+              this.cnt+=P/this.r;
+            }
+            let sl=0,sr2=0,any=false;const w0=this.w,n0=this.n;
+            for(let k=0;k<10;k++){const g=G[k];if(!g.on)continue;any=true;
+              const wv=(0.5+0.5*Math.cos(Math.PI*g.j/g.P))*g.a;
+              if(ff===1){const q=(w0-(n0-(g.c+g.j)))&M;sl+=bL[q]*wv;sr2+=bR[q]*wv;}
+              else{const x=g.c+g.j*ff,xi=Math.floor(x),fr=x-xi,q=(w0-(n0-xi))&M,q1=(q+1)&M;sl+=(bL[q]+(bL[q1]-bL[q])*fr)*wv;sr2+=(bR[q]+(bR[q1]-bR[q])*fr)*wv;}
+              if(++g.j>=g.P)g.on=false;}
+            a+=(sl-a)*this.vm;b+=(sr2-b)*this.vm;
+            if(!want&&!any&&this.vm<0.002){this.gOn=false;this.vm=0;}
+          }
+        }else{this.r=1;this.vm=0;this.gOn=false;}
         oL[i]=a;oR[i]=b;
       }
     }
@@ -1129,6 +1149,7 @@ function DSPModule(){
     };
   }
   class Spec{
+    init(){}
     constructor(sr){
       this.sr=sr;const N=this.N=512,H=this.H=128,K=this.K=N/2+1;this.fft=makeFFT(N);
       this.win=new Float32Array(N);for(let i=0;i<N;i++)this.win[i]=Math.sqrt(0.5-0.5*Math.cos(2*Math.PI*i/N));
@@ -1160,14 +1181,44 @@ function DSPModule(){
     act(){const v=this.mx;this.mx=0;return v;}
   }
   /* noise reduction: learns the steady floor in every frequency by itself (the quietest level of the last second or two) and gates below it */
+  /* exponential integral E1, for the log-spectral gain */
+  const E1=v=>v<1?-Math.log(v)-0.57721566+v*(0.99999193+v*(-0.24991055+v*(0.05519968+v*(-0.00976004+v*0.00107857)))):Math.exp(-v)/v*(v*v+2.334733*v+0.250621)/(v*v+3.330657*v+1.681534);
+  /* noise reduction, the way restoration tools do it rather than a gate:
+     1. the noise floor per frequency is tracked continuously (minima-controlled recursive averaging: it only learns while that
+        frequency holds no signal), or taken from a learned profile;
+     2. the signal-to-noise ratio is estimated with the decision-directed rule, which is what removes the "watery" musical noise;
+     3. the gain is the MMSE log-spectral amplitude estimator, weighted by the probability that signal is present at all. */
   class Denoise extends Spec{
-    init(){const K=this.K;this.m1=new Float32Array(K).fill(1e9);this.m2=new Float32Array(K).fill(1e9);this.fc=0;this.W=Math.round(0.9*this.sr/this.H);}
-    set(p){this.p=p;this.fl=UN(-p.amount);this.a=p.sens*3.4;this.rel=clamp(this.H/(this.sr*Math.max(p.rel,5)/1000),0.02,0.7);}
+    init(){const K=this.K;this.S=new Float32Array(K);this.m1=new Float32Array(K).fill(1e9);this.m2=new Float32Array(K).fill(1e9);this.nz=new Float32Array(K);this.a2=new Float32Array(K);this.fc=0;this.fn=0;this.W=Math.round(0.6*this.sr/this.H);this.prof=null;}
+    set(p){
+      this.p=p;this.fl=UN(-p.amount);this.th=p.sens*p.sens;this.rel=clamp(this.H/(this.sr*Math.max(p.rel,5)/1000),0.03,0.8);this.prof=null;
+      if(p.prof&&p.prof.length>8&&p.psr>0){ /* a learned profile, re-read on this engine's frequency grid */
+        const K=this.K,q=new Float32Array(K),n=p.prof.length,sc=(this.sr/p.psr);for(let k=0;k<K;k++){const x=k*sc*(n-1)/(K-1),i=Math.min(n-1,Math.floor(x)),j=Math.min(n-1,i+1),f=x-i;q[k]=x>n-1?p.prof[n-1]:p.prof[i]+(p.prof[j]-p.prof[i])*f;}this.prof=q;}
+    }
     gains(P,t){
-      const K=this.K,Ps=this.Ps,m1=this.m1,m2=this.m2,fl=this.fl,a=this.a;
-      for(let k=0;k<K;k++){const ps=Ps[k]=0.88*Ps[k]+0.12*P[k];if(ps<m1[k])m1[k]=ps;const nz=m1[k]<m2[k]?m1[k]:m2[k],v=1-a*nz/(ps+1e-14);t[k]=v>fl?v:fl;}
+      const K=this.K,S=this.S,m1=this.m1,m2=this.m2,nz=this.nz,a2=this.a2,fl=this.fl,th=this.th,prof=this.prof,first=this.fn<4;this.fn++;
+      for(let k=0;k<K;k++){
+        const y=P[k],sf=k>0&&k<K-1?(P[k-1]+2*y+P[k+1])*0.25:y,sm=S[k]=first?sf:0.8*S[k]+0.2*sf;
+        if(sm<m1[k])m1[k]=sm;const mn=m1[k]<m2[k]?m1[k]:m2[k];
+        /* is signal present here? compare with the tracked minimum */
+        const ind=sm>5*mn||y>25*mn;
+        let nv=first?y:ind?nz[k]:0.9*nz[k]+0.1*y;if(!first&&nv>12*mn)nv=12*mn;nz[k]=nv;
+        if(prof)nv=prof[k];
+        const N=nv*th*1.5+1e-16,g=y/N;                      /* a-posteriori SNR */
+        let xi=0.96*a2[k]+0.04*(g>1?g-1:0);if(xi<0.003)xi=0.003;  /* a-priori SNR, decision-directed */
+        const v=xi*g/(1+xi);let G=xi/(1+xi)*Math.exp(0.5*E1(v<1e-6?1e-6:v));if(G>1)G=1;
+        /* probability that signal is present, from the two SNRs (prior absence 0.4) */
+        const ex=v>30?30:v,ps=1/(1+0.6667*(1+xi)*Math.exp(-ex));
+        const Go=Math.pow(G,ps)*Math.pow(fl,1-ps);a2[k]=Go*Go*g;
+        t[k]=Go>fl?Go:fl;
+      }
       if(++this.fc>=this.W){this.fc=0;m2.set(m1);m1.fill(1e9);}
     }
+  }
+  /* average spectrum of a stretch of audio, on the same frames the denoiser uses: this is a learned noise profile */
+  function noiseProfile(L,R,sr){
+    const sp=new Spec(sr),K=sp.K,acc=new Float64Array(K);let n=0;sp.gains=function(P,t){for(let k=0;k<K;k++)acc[k]+=P[k];n++;};
+    const a=Float32Array.from(L),b=Float32Array.from(R);sp.process(a,b,a.length);const o=new Array(K);for(let k=0;k<K;k++)o[k]=n?acc[k]/n:0;return o;
   }
   /* reverb reduction: what rang a moment ago and is still decaying is treated as the room, and turned down */
   class DeReverb extends Spec{
@@ -1218,7 +1269,63 @@ function DSPModule(){
     act(){return 0;}
   }
 
-  const CLS={eq:EQ,comp:Comp,gate:Gate,deess:DeEss,sat:Sat,trans:Trans,reverb:Reverb,delay:Delay,chorus:Chorus,width:Width,denoise:Denoise,dereverb:DeReverb,declick:DeClick,dehum:DeHum};
+  /* level rider: follows the loudness over a third of a second and eases the gain toward a target; holds still under the floor so it never pumps noise */
+  class Leveler{
+    constructor(sr){this.sr=sr;this.ms=1e-4;this.g=0;this.mx=0;}
+    set(p){this.p=p;this.c=tcOf(this.sr,300);this.gc=tcOf(this.sr,p.speed);}
+    process(L,R,n){const p=this.p,c=this.c,gc=this.gc;let ms=this.ms,g=this.g,mx=this.mx;
+      for(let i=0;i<n;i++){const l=L[i],r=R[i];ms=c*ms+(1-c)*0.5*(l*l+r*r);const lv=10*Math.log10(ms+1e-12),t=lv>p.floor?clamp(p.target-lv,-p.range,p.range):g;g=gc*g+(1-gc)*t;const k=UN(g);L[i]=l*k;R[i]=r*k;const a=g<0?-g:g;if(a>mx)mx=a;}
+      this.ms=ms;this.g=g;this.mx=mx;}
+    act(){const v=this.mx;this.mx=0;return v;}
+  }
+  /* exciter: new harmonics made from the top of the signal only, added back in small amounts */
+  class Exciter{
+    constructor(sr){this.sr=sr;this.a=[new Biquad(),new Biquad(),new Biquad(),new Biquad()];}
+    set(p){this.p=p;const c=coefs('hp',p.freq,0,0.7071,this.sr);this.a.forEach(b=>b.set(c));this.dg=UN(p.drive);this.k=1/Math.max(1,Math.sqrt(this.dg));}
+    process(L,R,n){const a=this.a,dg=this.dg,k=this.k*this.p.mix;for(let i=0;i<n;i++){const l=L[i],r=R[i];L[i]=l+a[2].p(Math.tanh(a[0].p(l)*dg))*k;R[i]=r+a[3].p(Math.tanh(a[1].p(r)*dg))*k;}}
+    act(){return 0;}
+  }
+  /* three-band compressor on a 24 dB/octave crossover */
+  class MBComp{
+    constructor(sr){this.sr=sr;this.q=[];for(let i=0;i<16;i++)this.q.push(new Biquad());this.env=[0,0,0];this.mx=0;}
+    set(p){this.p=p;const sr=this.sr,q=this.q,xl=clamp(p.xl,40,p.xh*0.7),c=[coefs('lp',xl,0,0.7071,sr),coefs('hp',xl,0,0.7071,sr),coefs('lp',p.xh,0,0.7071,sr),coefs('hp',p.xh,0,0.7071,sr)];
+      for(let i=0;i<16;i++)q[i].set(c[i>>2]);this.aC=tcOf(sr,p.att);this.rC=tcOf(sr,p.rel);this.sl=1-1/p.ratio;this.og=UN(p.output);this.th=[p.tl,p.tm,p.th];}
+    process(L,R,n){const q=this.q,e=this.env,th=this.th,sl=this.sl,aC=this.aC,rC=this.rC,og=this.og;let mx=this.mx;
+      for(let i=0;i<n;i++){const l=L[i],r=R[i];
+        const loL=q[1].p(q[0].p(l)),loR=q[3].p(q[2].p(r)),reL=q[5].p(q[4].p(l)),reR=q[7].p(q[6].p(r));
+        const miL=q[9].p(q[8].p(reL)),miR=q[11].p(q[10].p(reR)),hiL=q[13].p(q[12].p(reL)),hiR=q[15].p(q[14].p(reR));
+        const B=[loL,loR,miL,miR,hiL,hiR];let oL=0,oR=0;
+        for(let b=0;b<3;b++){const x=Math.max(Math.abs(B[2*b]),Math.abs(B[2*b+1])),gr=knee(DB(x)-th[b],6,sl);e[b]=gr>e[b]?aC*e[b]+(1-aC)*gr:rC*e[b]+(1-rC)*gr;const k=UN(-e[b]);oL+=B[2*b]*k;oR+=B[2*b+1]*k;if(e[b]>mx)mx=e[b];}
+        L[i]=oL*og;R[i]=oR*og;}
+      this.mx=mx;}
+    act(){const v=this.mx;this.mx=0;return v;}
+  }
+  class Phaser{
+    constructor(sr){this.sr=sr;this.zL=new Float32Array(8);this.zR=new Float32Array(8);this.ph=0;this.fL=0;this.fR=0;this.aL=0;this.aR=0;this.c=0;}
+    set(p){this.p=p;this.inc=2*Math.PI*p.rate/this.sr;this.st=clamp(Math.round(p.stages),2,8);}
+    process(L,R,n){const p=this.p,st=this.st,zL=this.zL,zR=this.zR,fb=p.feedback,mix=p.mix*0.5;
+      for(let i=0;i<n;i++){
+        if((this.c++&15)===0){this.ph+=this.inc*16;if(this.ph>6.2831853)this.ph-=6.2831853;const f=(s)=>{const fc=clamp(p.freq*Math.pow(2,(0.5+0.5*s)*p.depth*4),40,this.sr*0.4),t=Math.tan(Math.PI*fc/this.sr);return (t-1)/(t+1);};this.aL=f(Math.sin(this.ph));this.aR=f(Math.sin(this.ph+p.stereo*1.5708));}
+        const l=L[i],r=R[i];let xl=l+this.fL*fb,xr=r+this.fR*fb;
+        for(let k=0;k<st;k++){const yl=this.aL*xl+zL[k];zL[k]=xl-this.aL*yl;xl=yl;const yr=this.aR*xr+zR[k];zR[k]=xr-this.aR*yr;xr=yr;}
+        this.fL=xl;this.fR=xr;L[i]=l*(1-mix)+xl*mix;R[i]=r*(1-mix)+xr*mix;}}
+    act(){return 0;}
+  }
+  class Trem{
+    constructor(sr){this.sr=sr;this.ph=0;}
+    set(p){this.p=p;this.inc=2*Math.PI*p.rate/this.sr;}
+    process(L,R,n){const p=this.p,d=p.depth,pan=p.mode==='pan';for(let i=0;i<n;i++){this.ph+=this.inc;if(this.ph>6.2831853)this.ph-=6.2831853;let s=Math.sin(this.ph);if(p.shape==='sq')s=Math.tanh(s*6);const a=1-d*(0.5+0.5*s),b=pan?1-d*(0.5-0.5*s):a;L[i]*=a;R[i]*=b;}}
+    act(){return 0;}
+  }
+  /* loudness maximiser for one channel: gain into a look-ahead limiter */
+  class Maxim{
+    constructor(sr){this.sr=sr;this.lim=new Limiter(sr);}
+    set(p){this.p=p;this.g=UN(p.gain);this.lim.set(p.ceiling);}
+    process(L,R,n){const g=this.g;for(let i=0;i<n;i++){L[i]*=g;R[i]*=g;}this.lim.process(L,R,n);}
+    act(){const v=this.lim.grMax;this.lim.grMax=0;return v;}
+  }
+
+  const CLS={eq:EQ,comp:Comp,gate:Gate,deess:DeEss,sat:Sat,trans:Trans,reverb:Reverb,delay:Delay,chorus:Chorus,width:Width,denoise:Denoise,dereverb:DeReverb,declick:DeClick,dehum:DeHum,leveler:Leveler,exciter:Exciter,mbcomp:MBComp,phaser:Phaser,trem:Trem,maxim:Maxim};
   class Engine{
     constructor(sr){
       this.sr=sr;this.inst={};this.chain=[];this.lim=new Limiter(sr);this.loud=new Loud(sr);this.limOn=true;
@@ -1279,7 +1386,7 @@ function DSPModule(){
       return r;
     }
   }
-  return {Engine,Tuner,coefs,mag,DIV};
+  return {Engine,Tuner,coefs,mag,DIV,noiseProfile};
 }
 
 const WORKLET_SRC = DSPModule.toString() + `
@@ -1302,7 +1409,7 @@ registerProcessor('kv-tune',KvTune);`;
 
 <script>
 /* ===================== App ===================== */
-const {Engine,Tuner,coefs,mag,DIV}=DSPModule();
+const {Engine,Tuner,coefs,mag,DIV,noiseProfile}=DSPModule();
 const $=s=>document.querySelector(s);
 const clone=o=>JSON.parse(JSON.stringify(o));
 const clampN=(x,a,b)=>Math.min(b,Math.max(a,x));
@@ -1328,7 +1435,7 @@ const F={
   x:v=>v.toFixed(2)+'×',
   bpm:v=>Math.round(v)+' BPM',
   pan:v=>Math.abs(v)<0.005?'C':(v<0?'L ':'R ')+Math.round(Math.abs(v)*100),
-  st:v=>sgn(v)+Math.abs(v)+' st',
+  st:v=>sgn(v)+(Number.isInteger(v)?Math.abs(v):Math.abs(v).toFixed(1))+' st',
   hz1:v=>v.toFixed(1)+' Hz',
   num:v=>String(Math.round(v))
 };
@@ -1379,7 +1486,7 @@ const RTYPES={room:{predelay:8,decay:0.7,size:0.7,damp:0.5},hall:{predelay:25,de
 const RNAME={room:'חדר',hall:'אולם',plate:'פלייט',chamber:'צ׳יימבר'};
 const SATNAME={tape:'טייפ',tube:'טיוב',clip:'קליפ'};
 const BCOL=['--b1','--b2','--b3','--b4','--b5','--b6'];
-const MODEL={eq:'EQ-6D',gate:'GATE-2',deess:'DS-1',sat:'TUBE-3',trans:'TS-2',reverb:'VERB-8',delay:'ECHO-5',chorus:'CHO-3',width:'UTIL-1',denoise:'NR-1',dereverb:'DRV-1',declick:'DCK-1',dehum:'HUM-1'};
+const MODEL={eq:'EQ-6D',gate:'GATE-2',deess:'DS-1',sat:'TUBE-3',trans:'TS-2',reverb:'VERB-8',delay:'ECHO-5',chorus:'CHO-3',width:'UTIL-1',denoise:'NR-1',dereverb:'DRV-1',declick:'DCK-1',dehum:'HUM-1',leveler:'RIDE-1',exciter:'AIR-2',mbcomp:'MB-3',phaser:'PHS-4',trem:'TRM-1',maxim:'MAX-1'};
 const CMODEL={opto:'OPTO-2',fet:'FET-1',vca:'VCA-4'};
 const modelOf=i=>i.type==='comp'?CMODEL[i.p.model]:MODEL[i.type];
 const themeOf=i=>i.type==='comp'?'th-comp-'+i.p.model:'th-'+i.type;
@@ -1396,6 +1503,12 @@ const DEV={
       ['תופים: פאנץ׳',{bands:[{freq:60,gain:3},{freq:400,gain:-3,q:1.5},{},{freq:4000,gain:3},{},{freq:10000,gain:2}]}],
       ['ניקוי רוח ורעידות',{hp:{on:true,freq:120,slope:24},bands:[{freq:180,gain:-2},{},{},{},{},{}]}],
       ['רדיו / טלפון',{hp:{on:true,freq:400,slope:48},lp:{on:true,freq:3500,slope:48},bands:[{},{},{},{freq:1500,gain:4,q:1},{},{}]}],
+      ['שירה גברית חמה',{hp:{on:true,freq:70,slope:24},bands:[{freq:120,gain:1.5},{freq:300,gain:-2,q:1.3},{freq:900,gain:-1},{freq:3000,gain:2,q:0.9},{freq:7500,q:3,dyn:true,thr:-36,range:6,att:1,rel:60},{freq:11000,gain:2.5}]}],
+      ['שירה נשית בהירה',{hp:{on:true,freq:110,slope:24},bands:[{freq:200,gain:-1.5},{freq:350,gain:-1.5,q:1.2},{freq:1200,gain:-1},{freq:4500,gain:2.5,q:0.9},{freq:8500,q:3,dyn:true,thr:-36,range:7,att:1,rel:60},{freq:13000,gain:3}]}],
+      ['הקלטת טלפון: תיקון',{hp:{on:true,freq:90,slope:24},bands:[{freq:150,gain:2},{freq:400,gain:-3,q:1.1},{freq:1000,gain:-1.5},{freq:3000,gain:-2,q:1.5,dyn:true,thr:-28,range:6},{freq:6000,gain:1.5},{freq:10000,gain:3}]}],
+      ['בס וקיק מוגדרים',{hp:{on:true,freq:35,slope:24},bands:[{freq:70,gain:3},{freq:250,gain:-3,q:1.2},{freq:700,gain:-1},{freq:2500,gain:2},{},{}]}],
+      ['גיטרה אקוסטית',{hp:{on:true,freq:80,slope:12},bands:[{freq:110,gain:-2},{freq:220,gain:-2.5,q:1.4},{freq:900,gain:-1},{freq:3500,gain:2},{freq:7000,gain:1.5},{freq:12000,gain:2.5}]}],
+      ['הופעה מצולמת: פחות בום',{hp:{on:true,freq:55,slope:24},bands:[{freq:120,gain:-3,dyn:true,thr:-26,range:8},{freq:300,gain:-2.5,q:1.1},{freq:1000,gain:0},{freq:3200,gain:2},{freq:6500,q:2.5,dyn:true,thr:-34,range:6},{freq:11000,gain:2}]}],
       ['שטוח',{hp:{on:false}}]],
     sum:p=>{const on=p.bands.filter(b=>b.on),dyn=on.filter(b=>b.dyn&&b.type!=='notch');return `${on.length} פסים · ${dyn.length} דינמיים${p.hp.on?' · HPF '+F.hz(p.hp.freq):''}`;},
     face:(i)=>{const a='@'+i.id+'.',e=i.p;
@@ -1418,6 +1531,12 @@ const DEV={
       ['דיבור צמוד (VCA)',{model:'vca',vca:{thr:-26,ratio:4,knee:4,att:5,rel:120,auto:false,schp:100,makeup:6}}],
       ['FET ווקאל רוק',{model:'fet',fet:{input:14,output:-6,ratio:4,att:300,rel:150}}],
       ['פאנץ׳ מקבילי (FET All)',{model:'fet',mix:0.4,fet:{input:20,output:-10,ratio:'all',att:100,rel:250}}],
+      ['שירה עדינה (אופטי)',{model:'opto',opto:{peak:35,gain:5,mode:'comp'}}],
+      ['שירה צמודה (VCA)',{model:'vca',vca:{thr:-24,ratio:4,knee:8,att:8,rel:140,auto:false,schp:90,makeup:5}}],
+      ['בס יציב (VCA)',{model:'vca',vca:{thr:-22,ratio:5,knee:4,att:25,rel:200,auto:false,schp:20,makeup:4}}],
+      ['תופים חיים (FET)',{model:'fet',fet:{input:16,output:-8,ratio:8,att:400,rel:200}}],
+      ['גיטרה אקוסטית (אופטי)',{model:'opto',opto:{peak:40,gain:6,mode:'comp'}}],
+      ['מיקס עדין 1.5:1',{model:'vca',vca:{thr:-20,ratio:1.5,knee:10,att:40,rel:400,auto:true,schp:80,makeup:1.5}}],
       ['לימיטר אופטי',{model:'opto',opto:{peak:70,gain:10,mode:'limit'}}]],
     sum:c=>(c.model==='vca'?`${F.ratio(c.vca.ratio)} · ${F.dbfs(c.vca.thr)}`:c.model==='fet'?`${c.fet.ratio==='all'?'All':ISO(c.fet.ratio+':1')} · Input ${F.db(c.fet.input)}`:`Peak ${c.opto.peak} · ${c.opto.mode==='limit'?'Limit':'Compress'}`)+(c.mix<1?` · Mix ${F.pct(c.mix)}`:''),
     face:(i)=>{const a='@'+i.id+'.',m=i.p.model;
@@ -1433,6 +1552,9 @@ const DEV={
       ['מרחיב לדיבור',{mode:'exp',thr:-45,ratio:2,range:12,att:2,hold:60,rel:250,schp:100}],
       ['ניקוי עדין',{mode:'exp',thr:-50,ratio:1.5,range:8,att:5,hold:80,rel:400,schp:60}],
       ['גייט לתופים',{mode:'gate',thr:-32,range:40,att:0.3,hold:40,rel:120,schp:80}],
+      ['רעש חדר בין משפטים',{mode:'exp',thr:-42,ratio:2.5,range:18,att:3,hold:120,rel:350,schp:120}],
+      ['בליד של מוניטור',{mode:'exp',thr:-36,ratio:2,range:10,att:2,hold:80,rel:250,schp:150}],
+      ['גיטרה חשמלית',{mode:'gate',thr:-45,range:50,att:0.5,hold:60,rel:180,schp:80}],
       ['גייט קשוח',{mode:'gate',thr:-38,range:70,att:0.2,hold:20,rel:60,schp:40}]],
     sum:p=>`${p.mode==='gate'?'גייט':'מרחיב'} · ${F.dbfs(p.thr)} · Range ${Math.round(p.range)} dB`,
     face:(i)=>{const a='@'+i.id+'.';return line(`<span class="ind"><i class="led" id="gOpen" style="--led:var(--led-g)"></i>OPEN</span>`,`<span class="ind"><i class="led" id="gShut" style="--led:var(--led-r)"></i>SHUT</span>`)
@@ -1446,6 +1568,9 @@ const DEV={
       ['קול גברי',{freq:5500,thr:-32,range:6,mode:'split',det:'hp'}],
       ['קול נשי',{freq:7500,thr:-32,range:6,mode:'split',det:'hp'}],
       ['עדין',{freq:6500,thr:-30,range:3,mode:'split',det:'band'}],
+      ['שירה בהירה מדי',{freq:7000,thr:-36,range:8,mode:'split',det:'band'}],
+      ['דיבור קרוב למיקרופון',{freq:6000,thr:-38,range:9,mode:'split',det:'hp'}],
+      ['מצילות צורמות',{freq:9000,thr:-34,range:6,mode:'split',det:'hp'}],
       ['אגרסיבי',{freq:6500,thr:-40,range:10,mode:'wide',det:'band'}]],
     sum:p=>`${F.hz(p.freq)} · ${p.mode==='split'?'רק הגבוהים':'כל התחום'}${p.listen?' · LISTEN':''}`,
     face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.ds,'REDUCTION')
@@ -1460,6 +1585,9 @@ const DEV={
       ['טייפ חם',{model:'tape',drive:8,tone:-1,output:0,mix:1}],
       ['טיוב עדין',{model:'tube',drive:6,tone:0.5,output:0,mix:0.6}],
       ['צבע לבס',{model:'tube',drive:10,tone:-3,output:0,mix:0.5}],
+      ['שירה עם אופי',{model:'tube',drive:9,tone:1,output:0,mix:0.4}],
+      ['טייפ למיקס',{model:'tape',drive:4,tone:-0.5,output:0,mix:1}],
+      ['טלפון ישן',{model:'clip',drive:26,tone:3,output:-6,mix:1}],
       ['דיסטורשן מקבילי',{model:'clip',drive:20,tone:2,output:-4,mix:0.4}]],
     sum:p=>`${SATNAME[p.model]} · Drive ${F.db(p.drive)}${p.mix<1?' · Mix '+F.pct(p.mix):''}`,
     face:(i)=>{const a='@'+i.id+'.';return `<div class="tubes" aria-hidden="true"><span class="tube"></span><span class="tube"></span><span class="tube"></span></div>`
@@ -1472,6 +1600,9 @@ const DEV={
       ['יותר פאנץ׳',{attack:50,sustain:0,rel:150,output:0}],
       ['פחות חדר',{attack:0,sustain:-50,rel:200,output:0}],
       ['תופים רכים',{attack:-40,sustain:20,rel:150,output:0}],
+      ['שירה קרובה יותר',{attack:15,sustain:-35,rel:220,output:0}],
+      ['קיק חד',{attack:70,sustain:-20,rel:100,output:-1}],
+      ['מיקס רך',{attack:-25,sustain:10,rel:180,output:0}],
       ['גיטרה אקוסטית חדה',{attack:35,sustain:-15,rel:120,output:-1}]],
     sum:p=>`Attack ${F.spct(p.attack)} · Sustain ${F.spct(p.sustain)}`,
     face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.trans,'GAIN CHANGE')
@@ -1485,6 +1616,11 @@ const DEV={
       ['חדר קטן',{type:'room',predelay:6,decay:0.6,size:0.65,damp:0.5,width:0.9,lowcut:150,highcut:7000,duck:0.1,mix:0.15}],
       ['אולם גדול',{type:'hall',predelay:30,decay:3.2,size:1.4,damp:0.3,width:1.2,lowcut:200,highcut:7000,duck:0.2,mix:0.22}],
       ['צ׳יימבר לתופים',{type:'chamber',predelay:12,decay:1.1,size:0.85,damp:0.45,width:1,lowcut:180,highcut:8000,duck:0,mix:0.14}],
+      ['שירה: אולם חם',{type:'hall',predelay:35,decay:2.2,size:1.2,damp:0.4,width:1.1,lowcut:250,highcut:7500,duck:0.45,mix:0.18}],
+      ['שירה: פלייט קצר',{type:'plate',predelay:20,decay:1.0,size:0.9,damp:0.15,width:1,lowcut:300,highcut:10000,duck:0.3,mix:0.16}],
+      ['בית כנסת',{type:'hall',predelay:45,decay:4.2,size:1.5,damp:0.35,width:1.3,lowcut:200,highcut:6000,duck:0.35,mix:0.2}],
+      ['דיבור: טיפת חדר',{type:'room',predelay:4,decay:0.4,size:0.6,damp:0.6,width:0.8,lowcut:200,highcut:6500,duck:0,mix:0.08}],
+      ['סנר פלייט',{type:'plate',predelay:0,decay:1.4,size:1,damp:0.2,width:1.2,lowcut:350,highcut:9000,duck:0,mix:0.2}],
       ['אמביינט ארוך',{type:'hall',predelay:60,decay:7,size:1.5,damp:0.25,width:1.4,lowcut:300,highcut:6000,duck:0.5,mix:0.3}]],
     sum:p=>`${RNAME[p.type]} · ${F.s(p.decay)} · Mix ${F.pct(p.mix)}`,
     face:(i)=>{const a='@'+i.id+'.';return line(`<div class="lcd"><b id="lcd1"></b><span id="lcd2"></span></div>`)
@@ -1500,6 +1636,10 @@ const DEV={
       ['Slapback',{sync:false,ms:110,feedback:0.08,pingpong:false,hp:150,lp:5000,wow:0.1,duck:0,mix:0.18}],
       ['טייפ אקו',{sync:true,div:'1/4',feedback:0.45,pingpong:false,hp:250,lp:3200,wow:0.5,duck:0.3,mix:0.2}],
       ['זריקה ארוכה',{sync:true,div:'1/2',feedback:0.55,pingpong:true,hp:300,lp:4500,wow:0.2,duck:0.6,mix:0.22}],
+      ['שירה: רבע עם דאקינג',{sync:true,div:'1/4',feedback:0.3,pingpong:false,hp:300,lp:4000,wow:0.1,duck:0.7,mix:0.18}],
+      ['שמינית רחבה',{sync:true,div:'1/8',feedback:0.28,pingpong:true,hp:250,lp:6500,wow:0.05,duck:0.5,mix:0.14}],
+      ['שלשות',{sync:true,div:'1/8T',feedback:0.4,pingpong:true,hp:200,lp:5500,wow:0.1,duck:0.4,mix:0.16}],
+      ['דאב',{sync:true,div:'1/4',feedback:0.7,pingpong:false,hp:400,lp:2200,wow:0.6,duck:0.2,mix:0.25}],
       ['דאבל קצר',{sync:false,ms:28,feedback:0,pingpong:true,hp:100,lp:12000,wow:0.15,duck:0,mix:0.3}]],
     sum:p=>`${p.sync?ISO(p.div):F.ms(p.ms)} · FB ${F.pct(p.feedback)}${p.pingpong?' · Ping-Pong':''}`,
     face:(i)=>{const a='@'+i.id+'.',d=i.p;return `<div class="tapebay">${REEL}<div class="heads"><div class="lcd sm"><b id="lcd1"></b><span id="lcd2"></span></div><span class="ind"><i class="led" id="tapLed"></i>TAP</span></div>${REEL}</div>`
@@ -1514,24 +1654,31 @@ const DEV={
       ['כורוס קלאסי',{rate:0.8,depth:0.5,delay:12,voices:2,width:1,mix:0.5}],
       ['דאבלר',{rate:0.25,depth:0.15,delay:24,voices:1,width:1,mix:0.5}],
       ['רוחב עדין',{rate:0.15,depth:0.3,delay:18,voices:3,width:1,mix:0.3}],
+      ['שירה: הרחבה עדינה',{rate:0.3,depth:0.2,delay:20,voices:2,width:1,mix:0.25}],
+      ['גיטרה 12 מיתרים',{rate:0.6,depth:0.35,delay:14,voices:3,width:1,mix:0.45}],
+      ['אנסמבל',{rate:0.9,depth:0.6,delay:16,voices:3,width:1,mix:0.6}],
       ['פלנג׳ר איטי',{rate:0.1,depth:0.8,delay:5,voices:1,width:0.5,mix:0.5}]],
     sum:p=>`${p.voices} קולות · ${F.hzf(p.rate)} · Mix ${F.pct(p.mix)}`,
     face:(i)=>{const a='@'+i.id+'.';return line(`<span class="ind"><i class="led on" id="lfoLed"></i>LFO</span>`,seg(a+'voices',[[1,'1 VOICE'],[2,'2'],[3,'3']],'קולות'))
       +krow(K(a+'rate','RATE',0.05,5,0.01,'hzf',1,'l'),K(a+'depth','DEPTH',0,1,0.01,'pct',0,'l'))
       +krow(K(a+'delay','DELAY',5,30,0.5,'ms',0,'m'),K(a+'width','WIDTH',0,1,0.01,'pct',0,'m'),K(a+'mix','MIX',0,1,0.01,'pct',0,'m'));}},
   denoise:{name:'ניקוי רעשים',desc:'מוריד רעש רקע קבוע: מזגן, רחש, זמזום, רעש מצלמה',meter:{max:18},
-    hint:'המכשיר לומד לבד את רעש הרקע תוך שנייה או שתיים של ניגון, ומנמיך רק אותו. מתחילים מ־REDUCTION נמוך ומעלים עד שהרעש נעלם. אם הקול מתחיל להישמע "מימי", מורידים SENSITIVITY. מוסיף עיכוב של כ־11 אלפיות שנייה.',
-    def:()=>({amount:12,sens:1.5,rel:120}),
+    hint:'REDUCTION קובע בכמה dB להנמיך את הרעש. THRESHOLD קובע מה נחשב רעש: גבוה יותר מנקה יותר אבל עלול לגעת בצלילים שקטים. הרעש מזוהה אוטומטית, ואפשר ללמד אותו ממקום בהקלטה שבו שומעים רק רעש. מוסיף עיכוב של כ־11 אלפיות שנייה, שמתוקן בייצוא.',
+    def:()=>({amount:14,sens:1,rel:120,prof:null,psr:0}),keep:['prof','psr'],
     presets:[
-      ['עדין',{amount:8,sens:1.2,rel:150}],
-      ['רגיל',{amount:12,sens:1.5,rel:120}],
-      ['חזק',{amount:20,sens:2,rel:100}],
-      ['מזגן ורחש חדר',{amount:16,sens:1.8,rel:200}],
-      ['דיבור בחוץ',{amount:14,sens:1.6,rel:80}]],
-    sum:p=>`עד ${F.db(-p.amount)} · רגישות ${ISO(p.sens.toFixed(1))}`,
-    face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.ds,'NOISE REDUCTION')
-      +krow(K(a+'amount','REDUCTION',0,30,0.5,'db',0,'l'),K(a+'sens','SENSITIVITY',0.5,4,0.1,'q',0,'l'))
-      +krow(K(a+'rel','RELEASE',20,500,1,'ms',1,'m'));}},
+      ['רגיל',{amount:14,sens:1,rel:120}],
+      ['עדין',{amount:8,sens:0.9,rel:150}],
+      ['חזק',{amount:24,sens:1.2,rel:100}],
+      ['מקסימלי',{amount:36,sens:1.5,rel:90}],
+      ['מזגן ורחש חדר',{amount:18,sens:1.2,rel:200}],
+      ['דיבור בחוץ',{amount:16,sens:1.1,rel:80}],
+      ['רחש של מצלמה',{amount:12,sens:1,rel:140}],
+      ['שירה עם ליווי',{amount:9,sens:0.8,rel:180}]],
+    sum:p=>`עד ${F.db(-p.amount)} · ${p.prof&&p.prof.length?'פרופיל נלמד':'זיהוי אוטומטי'}`,
+    face:(i)=>{const a='@'+i.id+'.',has=!!(i.p.prof&&i.p.prof.length);return ladder(LAD.ds,'NOISE REDUCTION')
+      +krow(K(a+'amount','REDUCTION',0,36,0.5,'db',0,'l'),K(a+'sens','THRESHOLD',0.5,4,0.05,'q',0,'l'))
+      +krow(K(a+'rel','RELEASE',20,500,1,'ms',1,'m'))
+      +sec('NOISE PROFILE',line(`<button type="button" class="hb plain" data-learn="${i.id}">למד את הרעש מכאן</button>`,has?`<button type="button" class="hb plain" data-unlearn="${i.id}">חזור לזיהוי אוטומטי</button>`:'')+`<p class="fp-note" id="learnNote">${has?'עובד לפי פרופיל רעש שנלמד מההקלטה.':'כרגע הרעש מזוהה אוטומטית. לתוצאה מדויקת יותר: עצרו במקום שבו שומעים רק את הרעש, ולחצו "למד את הרעש מכאן".'}</p>`);}},
   dereverb:{name:'ניקוי ריברב',desc:'מקצר את ההד של החדר ומקרב את הקול',meter:{max:18},
     hint:'מנמיך את הזנב שנשאר אחרי כל צליל. AMOUNT קובע כמה, TAIL מתאים לאורך ההד בחדר, ו־MAX CUT מגביל את ההנמכה. יותר מדי יגרום לצליל קטוע ויבש, אז מעלים בהדרגה. מוסיף עיכוב של כ־11 אלפיות שנייה.',
     def:()=>({amount:0.5,time:0.5,depth:12}),
@@ -1540,6 +1687,9 @@ const DEV={
       ['חדר קטן',{amount:0.5,time:0.3,depth:12}],
       ['חדר גדול',{amount:0.6,time:0.8,depth:14}],
       ['אולם',{amount:0.7,time:1.2,depth:16}],
+      ['דיבור בחדר ריק',{amount:0.65,time:0.5,depth:16}],
+      ['שירה בחדר מדרגות',{amount:0.6,time:1.0,depth:14}],
+      ['הקלטת טלפון מרחוק',{amount:0.75,time:0.7,depth:18}],
       ['יבש מאוד',{amount:0.85,time:0.6,depth:20}]],
     sum:p=>`${F.pct(p.amount)} · זנב ${F.s(p.time)}`,
     face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.ds,'REVERB REDUCTION')
@@ -1553,6 +1703,8 @@ const DEV={
       ['עדין',{sens:3,len:1}],
       ['רעשי פה',{sens:7,len:0.8}],
       ['קליקים דיגיטליים',{sens:6,len:0.5}],
+      ['תקליט ישן',{sens:7,len:1.2}],
+      ['מיקרופון דש',{sens:6,len:1}],
       ['פצפוצים חזקים',{sens:8,len:2.5}]],
     sum:p=>`רגישות ${ISO(p.sens.toFixed(1))} · עד ${F.ms(p.len)}`,
     face:(i)=>{const a='@'+i.id+'.';return ladder([1,2,3,4,5,6,7,8],'CLICKS REPAIRED')
@@ -1568,6 +1720,78 @@ const DEV={
     sum:p=>`${F.hz(p.freq)} · ${Math.round(p.harm)} הרמוניות`,
     face:(i)=>{const a='@'+i.id+'.';return line(seg(a+'freq',[[50,'50 Hz'],[60,'60 Hz']],'תדר החשמל'))
       +krow(K(a+'harm','HARMONICS',1,8,1,'num',0,'l'),K(a+'q','Q',8,80,1,'num',1,'l'));}},
+  mbcomp:{name:'קומפרסור רב־פסי',desc:'שלושה פסים, כל אחד נדחס בנפרד',meter:{max:18},
+    hint:'מחלק את הסאונד לנמוכים, אמצע וגבוהים ודוחס כל אחד לפי הסף שלו. טוב להידוק מיקס, לריסון בס לא אחיד או לגבוהים צורמים, בלי שפס אחד ישפיע על האחרים.',
+    def:()=>({xl:180,xh:3200,tl:-24,tm:-22,th:-26,ratio:3,att:15,rel:160,output:2}),
+    presets:[
+      ['הידוק מיקס',{xl:180,xh:3200,tl:-24,tm:-22,th:-26,ratio:2.5,att:20,rel:200,output:2}],
+      ['ריסון בס',{xl:160,xh:4000,tl:-30,tm:-10,th:-10,ratio:4,att:25,rel:180,output:1}],
+      ['ריכוך גבוהים',{xl:200,xh:4500,tl:-10,tm:-12,th:-32,ratio:4,att:3,rel:90,output:0.5}],
+      ['שירה אחידה',{xl:220,xh:3500,tl:-28,tm:-26,th:-28,ratio:3,att:8,rel:140,output:3}],
+      ['מאסטר לרשתות',{xl:150,xh:3000,tl:-22,tm:-20,th:-24,ratio:3.5,att:15,rel:150,output:3}]],
+    sum:p=>`${F.ratio(p.ratio)} · ${F.hz(p.xl)} / ${F.hz(p.xh)}`,
+    face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.comp,'GAIN REDUCTION')
+      +sec('THRESHOLD',krow(K(a+'tl','LOW',-60,0,0.5,'dbfs',0,'m'),K(a+'tm','MID',-60,0,0.5,'dbfs',0,'m'),K(a+'th','HIGH',-60,0,0.5,'dbfs',0,'m')))
+      +krow(K(a+'ratio','RATIO',1,10,0.1,'ratio',1,'l'),K(a+'output','OUTPUT',-12,12,0.5,'db',0,'l'))
+      +krow(K(a+'xl','LOW / MID',60,600,1,'hz',1,'s'),K(a+'xh','MID / HIGH',1200,8000,1,'hz',1,'s'),K(a+'att','ATTACK',0.5,100,0.1,'ms',1,'s'),K(a+'rel','RELEASE',20,1000,1,'ms',1,'s'));}},
+  leveler:{name:'מפלס אוטומטי',desc:'מעלה קטעים שקטים ומנמיך חזקים, כמו יד על הפיידר',meter:{max:12},
+    hint:'עוקב אחרי העוצמה ומקרב אותה ל־TARGET, עד RANGE לכל כיוון. מתחת ל־FLOOR הוא לא מגביר, כדי לא להעלות רעש רקע בין המשפטים. שמים אותו לפני הקומפרסור.',
+    def:()=>({target:-18,range:6,speed:400,floor:-45}),
+    presets:[
+      ['דיבור',{target:-18,range:8,speed:350,floor:-45}],
+      ['שירה',{target:-16,range:6,speed:500,floor:-42}],
+      ['עדין',{target:-18,range:3,speed:800,floor:-45}],
+      ['ראיון עם שני דוברים',{target:-18,range:10,speed:300,floor:-48}],
+      ['מיקס שלם',{target:-16,range:4,speed:1200,floor:-50}]],
+    sum:p=>`יעד ${F.dbfs(p.target)} · טווח ±${Math.round(p.range)} dB`,
+    face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.trans,'GAIN CHANGE')
+      +krow(K(a+'target','TARGET',-36,-6,0.5,'dbfs',0,'l'),K(a+'range','RANGE',0,18,0.5,'db',0,'l'))
+      +krow(K(a+'speed','SPEED',80,3000,1,'ms',1,'m'),K(a+'floor','FLOOR',-70,-20,0.5,'dbfs',0,'m'));}},
+  maxim:{name:'מקסימייזר',desc:'מעלה עוצמה עד תקרה קבועה, בלי קליפינג',meter:{max:12},
+    hint:'GAIN דוחף את הערוץ לתוך לימיטר, ו־CEILING קובע את הרמה המקסימלית. שימושי כדי לרסן שיאים של ערוץ אחד לפני שהוא מגיע למיקס.',
+    def:()=>({gain:4,ceiling:-1}),
+    presets:[
+      ['עדין',{gain:3,ceiling:-1}],
+      ['חזק',{gain:7,ceiling:-1}],
+      ['רק מגן',{gain:0,ceiling:-1}],
+      ['שירה קדימה',{gain:5,ceiling:-2}],
+      ['מקסימום',{gain:10,ceiling:-0.5}]],
+    sum:p=>`${F.db(p.gain)} · תקרה ${F.dbfs(p.ceiling)}`,
+    face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.lim,'LIMITING')+krow(K(a+'gain','GAIN',0,18,0.5,'db',0,'l'),K(a+'ceiling','CEILING',-12,0,0.1,'dbfs',0,'l'));}},
+  exciter:{name:'אקסייטר',desc:'מוסיף אוויר וברק בגבוהים',
+    hint:'יוצר הרמוניות חדשות מהחלק הגבוה של הצליל ומוסיף אותן בעדינות. שונה מהגברת גבוהים באקולייזר, כי הוא מוסיף תוכן שלא היה שם. מעט מספיק.',
+    def:()=>({freq:3500,drive:9,mix:0.25}),
+    presets:[
+      ['אוויר לשירה',{freq:5000,drive:9,mix:0.25}],
+      ['ברק למיקס',{freq:4000,drive:6,mix:0.15}],
+      ['נוכחות לדיבור',{freq:2500,drive:8,mix:0.2}],
+      ['הקלטת טלפון עמומה',{freq:3000,drive:14,mix:0.4}],
+      ['גיטרה אקוסטית',{freq:6000,drive:10,mix:0.2}]],
+    sum:p=>`מעל ${F.hz(p.freq)} · ${F.pct(p.mix)}`,
+    face:(i)=>{const a='@'+i.id+'.';return krow(K(a+'freq','FREQUENCY',1000,10000,1,'hz',1,'l'),K(a+'drive','DRIVE',0,24,0.5,'db',0,'m'),K(a+'mix','AMOUNT',0,1,0.01,'pct',0,'l'));}},
+  phaser:{name:'פייזר',desc:'תנועה מסתחררת בצליל',
+    hint:'מעביר את הצליל דרך שרשרת מסנני פאזה שנעים בקצב ה־RATE. יותר STAGES ו־FEEDBACK נותנים אפקט עמוק וחד יותר.',
+    def:()=>({rate:0.4,depth:0.6,freq:400,feedback:0.4,stages:4,stereo:0.5,mix:1}),
+    presets:[
+      ['קלאסי איטי',{rate:0.3,depth:0.6,freq:400,feedback:0.4,stages:4,stereo:0.5,mix:1}],
+      ['עדין לשירה',{rate:0.2,depth:0.4,freq:600,feedback:0.2,stages:2,stereo:0.8,mix:0.6}],
+      ['עמוק',{rate:0.15,depth:0.9,freq:250,feedback:0.7,stages:8,stereo:0.4,mix:1}],
+      ['מהיר',{rate:2.5,depth:0.5,freq:500,feedback:0.3,stages:4,stereo:1,mix:0.8}]],
+    sum:p=>`${F.hzf(p.rate)} · ${Math.round(p.stages)} שלבים`,
+    face:(i)=>{const a='@'+i.id+'.';return krow(K(a+'rate','RATE',0.05,6,0.01,'hzf',1,'l'),K(a+'depth','DEPTH',0,1,0.01,'pct',0,'l'))
+      +krow(K(a+'freq','FREQUENCY',100,2000,1,'hz',1,'m'),K(a+'feedback','FEEDBACK',0,0.9,0.01,'pct',0,'m'),K(a+'mix','MIX',0,1,0.01,'pct',0,'m'))
+      +line(seg(a+'stages',[[2,'2'],[4,'4'],[6,'6'],[8,'8']],'מספר שלבים'))+krow(K(a+'stereo','STEREO',0,1,0.01,'pct',0,'s'));}},
+  trem:{name:'טרמולו ואוטו־פאן',desc:'עוצמה שעולה ויורדת בקצב, או תנועה בין שמאל לימין',
+    hint:'במצב TREMOLO העוצמה מתנדנדת. במצב AUTO-PAN הצליל נע בין הרמקולים. SQUARE נותן קיטועים חדים.',
+    def:()=>({mode:'trem',shape:'sin',rate:4,depth:0.5}),
+    presets:[
+      ['טרמולו קלאסי',{mode:'trem',shape:'sin',rate:5,depth:0.5}],
+      ['אוטו־פאן איטי',{mode:'pan',shape:'sin',rate:0.3,depth:0.8}],
+      ['אוטו־פאן מהיר',{mode:'pan',shape:'sin',rate:3,depth:0.6}],
+      ['קיטוע',{mode:'trem',shape:'sq',rate:8,depth:1}]],
+    sum:p=>`${p.mode==='pan'?'אוטו־פאן':'טרמולו'} · ${F.hzf(p.rate)}`,
+    face:(i)=>{const a='@'+i.id+'.';return line(seg(a+'mode',[['trem','TREMOLO'],['pan','AUTO-PAN']],'מצב'),seg(a+'shape',[['sin','SINE'],['sq','SQUARE']],'צורת גל'))
+      +krow(K(a+'rate','RATE',0.1,20,0.01,'hzf',1,'l'),K(a+'depth','DEPTH',0,1,0.01,'pct',0,'l'));}},
   width:{name:'סטריאו ויוטיליטי',desc:'רוחב, בס במונו, פאן, פאזה וגיין',
     hint:'השדה מראה את רוחב הסטריאו ואת האיזון. BASS MONO שומר את הבס במרכז.',
     def:()=>({width:1,monoOn:false,monoBelow:120,gain:0,pan:0,polL:false,polR:false,mono:false}),
@@ -1576,14 +1800,18 @@ const DEV={
       ['בס במונו',{monoOn:true,monoBelow:120}],
       ['הרחבה',{width:1.4,monoOn:true,monoBelow:150}],
       ['מונו',{mono:true}],
+      ['צר יותר',{width:0.6}],
+      ['רחב מאוד',{width:1.8,monoOn:true,monoBelow:180}],
+      ['הנמכה 6 dB',{gain:-6}],
+      ['הגברה 6 dB',{gain:6}],
       ['תיקון פאזה בצד שמאל',{polL:true}]],
     sum:p=>p.mono?'מונו':`רוחב ${F.pct(p.width)}${p.monoOn?' · בס במונו':''}${Math.abs(p.pan)>0.005?' · '+F.pan(p.pan):''}${p.gain?' · '+F.db(p.gain):''}`,
     face:(i)=>{const a='@'+i.id+'.',p=i.p;return line(FIELD)
       +krow(K(a+'width','WIDTH',0,2,0.01,'pct',0,'l'),K(a+'pan','BALANCE',-1,1,0.01,'pan',0,'m'),K(a+'gain','GAIN',-24,24,0.5,'db',0,'m'),p.monoOn?K(a+'monoBelow','MONO BELOW',40,300,1,'hz',1,'m'):'')
       +line(sw(a+'monoOn','BASS MONO'),sw(a+'mono','MONO'),sw(a+'polL','Ø L','var(--led-r)'),sw(a+'polR','Ø R','var(--led-r)'));}}
 };
-const ORDER=['eq','comp','denoise','dereverb','declick','dehum','gate','deess','sat','trans','reverb','delay','chorus','width'];
-const MAXI=16;
+const ORDER=['eq','comp','mbcomp','leveler','maxim','denoise','dereverb','declick','dehum','gate','deess','sat','trans','exciter','reverb','delay','chorus','phaser','trem','width'];
+const MAXI=20;
 const KNOB_HINT=' כפתורים: גוררים למעלה או למטה, ולחיצה כפולה מחזירה לברירת המחדל.';
 
 function makeInst(type,presetName){
@@ -1597,6 +1825,11 @@ const CHAIN_PRESETS=[
   {name:'דיבור לרשתות',chain:[['gate','מרחיב לדיבור'],['eq','קול: נוכחות ובהירות'],['deess','קול גברי'],['comp','ווקאל אופטי חלק']],master:{outGain:1}},
   {name:'קליפ מוזיקלי',chain:[['eq','מיקס חי'],['comp','דבק למיקס (VCA)'],['sat','טיוב עדין'],['width','בס במונו'],['reverb','פלייט לווקאל'],['delay','פינג־פונג מנוקד']]},
   {name:'פאנץ׳ לתופים',chain:[['trans','יותר פאנץ׳'],['eq','תופים: פאנץ׳'],['comp','פאנץ׳ מקבילי (FET All)'],['sat','טייפ חם'],['reverb','חדר קטן']]},
+  {name:'שירה: ניקוי וליטוש',chain:[['denoise','שירה עם ליווי'],['eq','שירה גברית חמה'],['deess','שירה בהירה מדי'],['comp','שירה צמודה (VCA)'],['exciter','אוויר לשירה'],['reverb','שירה: אולם חם'],['delay','שירה: רבע עם דאקינג']]},
+  {name:'דיבור: ניקוי מלא',chain:[['dehum','50 Hz רגיל'],['denoise','רגיל'],['dereverb','דיבור בחדר ריק'],['declick','רעשי פה'],['eq','קול: נוכחות ובהירות'],['leveler','דיבור'],['comp','דיבור צמוד (VCA)']]},
+  {name:'הקלטת טלפון: הצלה',chain:[['denoise','רחש של מצלמה'],['dereverb','הקלטת טלפון מרחוק'],['eq','הקלטת טלפון: תיקון'],['mbcomp','הידוק מיקס'],['exciter','הקלטת טלפון עמומה']]},
+  {name:'הופעה מצולמת',chain:[['eq','הופעה מצולמת: פחות בום'],['mbcomp','הידוק מיקס'],['sat','טייפ למיקס'],['width','בס במונו']]},
+  {name:'מאסטר לרשתות',chain:[['eq','מיקס חי'],['mbcomp','מאסטר לרשתות'],['exciter','ברק למיקס']],master:{outGain:2}},
   {name:'ריק, רק לימיטר',chain:[]}
 ];
 function chainFrom(cp){return {chain:cp.chain.map(([t,n])=>makeInst(t,n)),master:deepMerge(defMaster(),cp.master||{})};}
@@ -1799,6 +2032,18 @@ $('#devDel').addEventListener('click',()=>{
   updatePresetSelect();commit();
 });
 
+/* learn a noise profile: one second of the source of the rack's channel, starting at the playhead */
+document.addEventListener('click',e=>{
+  const t=e.target;if(!t.closest)return;
+  const un=t.closest('[data-unlearn]');if(un){const i=byId(un.dataset.unlearn);if(i){i.p.prof=null;i.p.psr=0;renderEditor();commit();}return;}
+  const b=t.closest('[data-learn]');if(!b)return;const inst=byId(b.dataset.learn),note=$('#learnNote');if(!inst)return;
+  let src=null,off=0;const o=fxSel==='master'?null:chan(fxSel);
+  if(o&&o!==CAM){const a=o.buf.getChannelData(0);src={chs:[a,o.buf.numberOfChannels>1?o.buf.getChannelData(1):a],sr:o.buf.sampleRate};off=o.off||0;}else src=camSource();
+  if(!src){if(note)note.textContent='אין עדיין סאונד מפוענח לקובץ הזה. נסו שוב בעוד רגע.';return;}
+  const s0=Math.max(0,Math.round((curTime()-off)*src.sr)),n=Math.min(src.chs[0].length-s0,Math.round(src.sr*1.0));
+  if(n<src.sr*0.25){if(note)note.textContent='צריך לפחות רבע שנייה של סאונד אחרי המיקום הנוכחי.';return;}
+  inst.p.prof=noiseProfile(src.chs[0].subarray(s0,s0+n),src.chs[1].subarray(s0,s0+n),src.sr);inst.p.psr=src.sr;inst.dirty=true;renderEditor();commit();
+});
 /* ---------- actions on a device straight from the list: replace, duplicate, delete ---------- */
 document.addEventListener('click',e=>{
   const t=e.target;if(!t.closest)return;
@@ -2493,10 +2738,10 @@ async function renderMix(onProg){
   const eng=new Engine(sr),snap=snapshot();snap.compare=false;eng.set(snap);
   /* delay compensation, export only: every device that looks ahead (noise and reverb reduction: 512 samples each; the limiter: 1.5 ms;
      auto-tune: 22 ms) is measured, and each channel is read that much earlier, so everything lands exactly on its place in the picture */
-  const latOf=ch=>(ch||[]).reduce((a,x)=>a+(x.bypass?0:x.type==='denoise'||x.type==='dereverb'?512:x.type==='declick'?160:0),0);
+  const latOf=ch=>(ch||[]).reduce((a,x)=>a+(x.bypass?0:x.type==='denoise'||x.type==='dereverb'?512:x.type==='declick'?160:x.type==='maxim'?Math.max(8,Math.round(sr*0.0015)):0),0);
   const mLat=latOf(MAST),lLat=P.master.on!==false&&P.master.limiter?Math.max(8,Math.round(sr*0.0015)):0;let PRE=0;
   for(const c of live){c.lat=latOf(c.o.chain)+(c.o.fx===false?0:mLat);if(c.lat>PRE)PRE=c.lat;}
-  const D=(act?Math.round(sr*0.022):0)+lLat,total=N+D,oL=new Float32Array(N),oR=new Float32Array(N);
+  const D=(act?Math.round(sr*0.03):0)+lLat,total=N+D,oL=new Float32Array(N),oR=new Float32Array(N);
   const wL=new Float32Array(B),wR=new Float32Array(B),dL=new Float32Array(B),dR=new Float32Array(B),eL=new Float32Array(B),eR=new Float32Array(B);
   let last=performance.now();
   for(let pos=-PRE;pos<total;pos+=B){
@@ -2600,7 +2845,7 @@ const TCOL=['#5cc6ff','#7ee06e','#f08ae0','#ffd04a','#a3a6ff','#ff8a5c'];
 const MAXT=6;
 const CAM={id:'cam',name:'אודיו מהמצלמה',color:'#ffc857',gain:0,pan:0,mute:false,solo:false,fx:true,chain:[],tune:defTune(),m8:null,peaks:null,norm:1};
 const TRACKS=[];
-function defTune(){return {on:false,speed:25,amount:1,human:0.15,trans:0,range:'mid'};}
+function defTune(){return {on:false,speed:25,amount:1,human:0.15,trans:0,formant:0,range:'mid'};}
 let camIn=null,camGain=null,camPan=null,trkClock=null,lastTrkCheck=0,lanesDirty=true,trkOpen=false;
 const view={zoom:1,start:0,follow:true};
 const ZOOMS=[1,2,4,8,16,32,64,128];
@@ -2985,7 +3230,7 @@ function renderTune(){
   <details class="adv" id="tAdv"${advOpen?' open':''}><summary>כוונון עדין</summary>
   <div class="face th-tune">
     ${krow(K(a+'speed','זמן תיקון',0,300,1,'ms',0,'l'),K(a+'amount','עוצמת תיקון',0,1,0.01,'pct',0,'l'))}
-    ${krow(K(a+'human','טבעיות',0,1,0.01,'pct',0,'m'),K(a+'trans','טרנספוזיציה',-12,12,1,'st',0,'m'),K('~a4','כיוון A4',430,450,0.5,'hz1',0,'m'))}
+    ${krow(K(a+'human','טבעיות',0,1,0.01,'pct',0,'m'),K(a+'trans','טרנספוזיציה',-12,12,1,'st',0,'m'),K(a+'formant','גוון הקול',-3,3,0.1,'st',0,'m'),K('~a4','כיוון A4',430,450,0.5,'hz1',0,'m'))}
     ${sec('סוג הקול',seg(a+'range',[['low','נמוך'],['mid','בינוני'],['high','גבוה']],'תחום הקול'))}
   </div></details>`;
     syncCtl($('#tuneBody'));paintKeys();paintStyle();drawTune(true);
