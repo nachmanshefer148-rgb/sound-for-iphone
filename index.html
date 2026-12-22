@@ -482,6 +482,18 @@ select,.btn,.save-row input{border-radius:12px;box-shadow:var(--edge);font-weigh
 .export .lufs output:first-child{color:var(--amber)}.export .prog i,.prog i{background:var(--grad)}
 .installbar{box-shadow:inset 0 0 0 1px rgba(63,208,255,.25)}
 #trkAdd{flex:1 1 140px}
+.home{position:fixed;inset:0;z-index:30;overflow-y:auto;-webkit-overflow-scrolling:touch;background:radial-gradient(120% 55% at 50% -8%,#16273c 0,var(--room) 62%) var(--room);padding:calc(env(safe-area-inset-top,0px) + 28px) max(16px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 32px) max(16px,env(safe-area-inset-left,0px))}
+.home-in{max-width:560px;margin-inline:auto;display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+.home header h1{margin:0;font-size:30px;font-weight:700;letter-spacing:-.02em}.home header p{margin:4px 0 8px;color:var(--muted);font-size:16px}
+.plist{display:grid;gap:10px}
+.pcard{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;background:var(--card);box-shadow:var(--edge),var(--lift);border-radius:18px;padding:8px}
+.pc-open{display:grid;grid-template-columns:76px minmax(0,1fr);gap:12px;align-items:center;border:0;background:none;padding:0;text-align:start;color:var(--fg);min-width:0}
+.pth{width:76px;height:76px;border-radius:12px;background:var(--lcd-bg) center/cover no-repeat;display:grid;place-items:center;color:var(--amber);box-shadow:inset 0 0 0 1px var(--line)}
+.pth svg{width:28px;height:28px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pc-t{display:grid;gap:4px;min-width:0}.pc-t b{font-size:17px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pc-t small{font-size:13.5px;color:var(--muted)}
+.pc-del{background:none;box-shadow:none;color:var(--muted)}.pc-del.arm{background:var(--hot);color:#fff}
+.home .back{justify-self:center;color:var(--muted);font-weight:500;font-size:15px}
+#appTitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .trimcv{display:block;width:100%;height:68px;border-radius:12px;background:var(--lcd-bg);touch-action:none;cursor:ew-resize}
 .trow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.trow>span{flex:0 0 52px;color:var(--muted);font-size:14px}.trow output{flex:1 1 60px;font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;text-align:start}.trow .hb{min-width:44px;min-height:40px}.trow p{flex:1 1 180px;min-width:0}
 @media (max-width:899px){.screen{transition:height .22s ease,opacity .18s ease,margin .22s ease}.app.compact .screen,.app.compact .screen:has(#vid[hidden]){height:0;opacity:0;margin-bottom:-8px;pointer-events:none}}
@@ -498,10 +510,21 @@ window.addEventListener('error',e=>{const b=document.getElementById('errbar');if
 window.addEventListener('unhandledrejection',e=>{const b=document.getElementById('errbar');if(!b)return;b.hidden=false;b.textContent='שגיאה: '+((e.reason&&e.reason.message)||String(e.reason));});
 </script>
 
+<div class="home" id="home">
+  <div class="home-in">
+    <header><h1>קונסולת וידאו</h1><p>סאונד מקצועי לסרטונים שלך</p></header>
+    <span class="btn primary big filebtn">פרויקט חדש<input id="file" type="file" accept="video/*,audio/*,.mp4,.mov,.m4v,.m4a,.mp3,.wav,.aif,.aiff,.caf,.aac" aria-label="פרויקט חדש: בחירת סרטון או קובץ סאונד"></span>
+    <p class="note">כל פרויקט מתחיל מסרטון או מקובץ סאונד. בוחרים קובץ, ומתחילים לעבוד.</p>
+    <h2 class="sub" id="projHead">הפרויקטים שלי</h2>
+    <div class="plist" id="projList"></div>
+    <p class="note" id="homeMsg" role="status"></p>
+    <button class="back" type="button" id="demoBtn">אין קובץ בהישג יד? נסו עם סרטון הדמו</button>
+  </div>
+</div>
 <div class="app" data-tab="tune" id="app">
   <header class="top">
-    <h1>קונסולת וידאו</h1>
-    <span class="btn primary filebtn">פתח וידאו<input id="file" type="file" accept="video/*,audio/*,.mp4,.mov,.m4v,.m4a,.mp3,.wav,.aif,.aiff,.caf,.aac" aria-label="פתח קובץ וידאו או שיר"></span>
+    <h1 id="appTitle">קונסולת וידאו</h1>
+    <button class="btn primary" type="button" id="homeBtn">פרויקטים</button>
   </header>
   <div class="installbar" id="installBar" hidden><span>להתקנה: לוחצים על <b>שתף</b> בספארי, ואז על <b>הוסף למסך הבית</b>.</span><button class="btn sm" type="button" id="installOk">הבנתי</button></div>
 
@@ -536,19 +559,18 @@ window.addEventListener('unhandledrejection',e=>{const b=document.getElementById
         <span class="trkmsg" id="trkMsg" role="status"></span>
       </div>
       <div class="tl" id="tl"></div>
-      <p class="note">שיר מ־WhatsApp או מ־GarageBand שומרים קודם באפליקציית הקבצים: "שתף", ואז "שמור בקבצים". הערוצים שהוספת נמחקים כשסוגרים את האפליקציה.</p>
+      <p class="note">שיר מ־WhatsApp או מ־GarageBand שומרים קודם באפליקציית הקבצים: "שתף", ואז "שמור בקבצים".</p>
     </section>
 
     <section class="pane" data-pane="fx" aria-label="אפקטים" id="fxPane">
       <div class="racklist">
-        <div class="route" id="fxRoute"></div>
         <div class="ptools presets">
           <label class="lbl" for="preset">שרשרת מוכנה</label><select id="preset"></select>
           <button class="btn" id="saveChainBtn" type="button">שמור שרשרת</button>
           <div class="save-row" id="chainSaveRow" hidden><label class="vh" for="chainName">שם פריסט השרשרת</label><input id="chainName" type="text" placeholder="שם, למשל: ראיון בחוץ" maxlength="40"><button class="btn primary" id="chainConfirm" type="button">שמור</button><button class="btn" id="chainCancel" type="button">ביטול</button></div>
         </div>
         <ol class="rack" id="chain"></ol>
-        <p class="note">האפקטים פועלים מלמעלה למטה, על הערוצים שנבחרו למעלה. המאסטר והלימיטר פועלים תמיד על הכל.</p>
+        <p class="note">האפקטים פועלים מלמעלה למטה, על הערוצים שהכפתור "אפקטים" שלהם דולק בלשונית ערוצים.</p>
       </div>
       <div class="editor" id="editor" aria-label="פאנל המכשיר">
         <button class="back" type="button" id="edBack"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>כל האפקטים</button>
@@ -576,6 +598,7 @@ window.addEventListener('unhandledrejection',e=>{const b=document.getElementById
       <div class="prog" aria-hidden="true"><i id="expProg"></i></div>
       <p class="status" id="expStatus" role="status"></p>
       <p class="note" id="expHint"></p>
+      <p class="note" id="projNote">הפרויקט נשמר בטלפון אוטומטית. חוזרים אליו מהמסך "פרויקטים".</p>
       <h2 class="sub">מדידה</h2>
       <div class="lufs"><output id="lI">–</output><output id="lS">–</output><output id="lM">–</output><output id="lTP">–</output><span>LUFS משולב</span><span>קצר</span><span>רגעי</span><span>True peak</span></div>
       <div class="bars">
@@ -1897,8 +1920,14 @@ async function decodeFileAudio(f,dc){
 $('#file').addEventListener('change',openFile);
 async function openFile(e){
   const f=e.target.files&&e.target.files[0];if(!f)return;e.target.value='';
+  /* a new project: named after the file, saved from the first moment */
+  resetSession();curPid=uid();
+  PROJ.unshift({id:curPid,name:f.name.replace(/\.[^.]+$/,'')||'פרויקט',kind:(f.type||'').startsWith('audio')?'audio':'video',created:Date.now(),updated:Date.now(),dur:0,thumb:''});saveIndex();
+  hideHome();setTab('tracks');await loadCam(f,false);hideHome();touchIndex();
+}
+async function loadCam(f,restore){
   /* channels split from the previous file, and the demo's channels, go with it */
-  TRACKS.filter(t=>t.from==='cam'||t.kind==='demo'||t.kind==='voice').forEach(t=>removeTrack(t.id));CAM.mute=false;camFile=f;camAB=null;delete sepErr.cam;keyMsg='';applyMix();
+  TRACKS.filter(t=>t.from==='cam'||t.kind==='demo'||t.kind==='voice').forEach(t=>removeTrack(t.id));CAM.mute=false;camFile=f;camAB=null;if(!restore)saveCam(f);delete sepErr.cam;keyMsg='';applyMix();
   if(playing)pause();stopDemo();
   source='video';vid.hidden=false;vid.src=URL.createObjectURL(f);vid.loop=loop;
   fileName=f.name.replace(/\.[^.]+$/,'')||'video';
@@ -2070,6 +2099,95 @@ function drawScope(){
   g.stroke();g.restore();
 }
 
+/* ---------- project memory: the open video, the added channels and every setting survive closing the app ---------- */
+const DB=(()=>{
+  let d=null;const open=()=>d||(d=new Promise((ok,no)=>{try{const r=indexedDB.open('kv-project',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);}catch(e){no(e);}}));
+  const tx=(mode,fn)=>open().then(db=>new Promise((ok,no)=>{const t=db.transaction('p',mode),q=fn(t.objectStore('p'));t.oncomplete=()=>ok(q&&q.result);t.onerror=t.onabort=()=>no(t.error||new Error('storage'));}));
+  return {get:k=>tx('readonly',s=>s.get(k)),set:(k,v)=>tx('readwrite',s=>s.put(v,k)),del:k=>tx('readwrite',s=>s.delete(k)),delPrefix:p=>tx('readwrite',s=>s.delete(IDBKeyRange.bound(p,p+'\uffff'))),clear:()=>tx('readwrite',s=>s.clear())};
+})();
+let restoring=false,saveWarned=false,lastSaved='',curPid=null,PROJ=[];
+const pk=k=>curPid+':'+k;
+const persistable=()=>source==='video'&&!!camFile&&!!curPid;
+function saveFail(){if(saveWarned)return;saveWarned=true;const m='לא הצלחתי לשמור את הפרויקט בטלפון, אולי אין מספיק מקום פנוי. העבודה תישאר רק עד שהאפליקציה תיסגר.';$('#trkMsg').textContent=m;const h=$('#projNote');if(h)h.textContent=m;}
+function saveCam(f){
+  saveWarned=false;try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});}catch(_){}
+  DB.set(pk('cam'),{blob:f,name:f.name}).catch(saveFail);
+}
+function saveTrackAudio(tr){
+  if(restoring||!persistable()||tr.kind==='demo'||tr.kind==='voice')return;tr.sk=tr.sk||uid();
+  const chs=[];for(let i=0;i<tr.buf.numberOfChannels;i++)chs.push(tr.buf.getChannelData(i).slice().buffer);
+  DB.set(pk('trk:'+tr.sk),{chs,sr:tr.buf.sampleRate}).catch(saveFail);
+}
+function projState(){
+  const pick=o=>({gain:o.gain,pan:o.pan,mute:o.mute,solo:o.solo,fx:o.fx!==false,tune:o.tune}),skOf=id=>id==='cam'?'cam':((chan(id)||{}).sk||null);
+  return {v:1,rack:clone(P),song:SK,cam:pick(CAM),trim:{a:trim.a,b:trim.b},sel:skOf(tuneSel)||'cam',tracks:TRACKS.filter(t=>t.sk).map(t=>Object.assign(pick(t),{sk:t.sk,name:t.name,kind:t.kind,color:t.color,off:t.off,stem:t.stem||null,from:t.from?skOf(t.from):null,sync:t.sync&&t.sync.state!=='run'?t.sync:null}))};
+}
+function saveStateNow(){if(restoring||!persistable())return;let j;try{j=JSON.stringify(projState());}catch(_){return;}if(j===lastSaved)return;lastSaved=j;DB.set(pk('state'),JSON.parse(j)).catch(saveFail);touchIndex();}
+setInterval(saveStateNow,2000);addEventListener('pagehide',saveStateNow);document.addEventListener('visibilitychange',()=>{if(document.hidden)saveStateNow();});
+async function restoreProject(){
+  let cam=null;try{cam=await DB.get(pk('cam'));}catch(_){return false;}
+  if(!cam||!cam.blob)return false;restoring=true;let ok=true;
+  try{
+    const f=(typeof File!=='undefined'&&cam.blob instanceof File)?cam.blob:new File([cam.blob],cam.name||'video',{type:cam.blob.type||''});
+    await loadCam(f,true);
+    const st=await DB.get(pk('state'));
+    if(st){
+      if(st.rack){const n=normalize(st.rack);if(n){P=n;sel=P.chain.length?P.chain[0].id:'master';pickerOpen=false;renderChain();renderEditor();commit();}}
+      if(st.song&&Array.isArray(st.song.mask)&&st.song.mask.length===12)SK=st.song;
+      const put=(o,v)=>{if(!v)return;for(const k of ['gain','pan','mute','solo','fx'])if(k in v)o[k]=v[k];o.tune=Object.assign(defTune(),v.tune||{});};
+      put(CAM,st.cam);const map={cam:'cam'};
+      for(const t of st.tracks||[]){
+        const a=await DB.get(pk('trk:'+t.sk));if(!a||!a.chs||!a.chs.length)continue;
+        const tr=addTrack(t.name,makeBuffer(a.chs.map(b=>new Float32Array(b)),a.sr),t.kind);if(!tr)continue;
+        map[t.sk]=tr.id;put(tr,t);tr.sk=t.sk;tr.color=t.color||tr.color;tr.off=t.off||0;if(t.stem)tr.stem=t.stem;if(t.sync)tr.sync=t.sync;tr._from=t.from;openCh.delete(tr.id);
+      }
+      for(const tr of TRACKS){if(tr._from&&map[tr._from])tr.from=map[tr._from];delete tr._from;}
+      if(st.trim){trim.a=+st.trim.a||0;trim.b=st.trim.b==null?null:+st.trim.b;}
+      tuneSel=map[st.sel]||'cam';
+    }
+    trkClock=null;applyMix();paintTrim();updateTrkCount();renderTracks();renderTune();tuneChanged();
+  }catch(_){ok=false;}
+  restoring=false;try{lastSaved=JSON.stringify(projState());}catch(_){}
+  return ok;
+}
+/* ---------- projects: the entry screen lists them; a new one always starts from a file ---------- */
+function saveIndex(){DB.set('index',PROJ).catch(saveFail);}
+function thumbNow(){try{if(vid.hidden||vid.readyState<2||!vid.videoWidth)return '';const c=document.createElement('canvas'),w=200,h=Math.max(1,Math.round(w*vid.videoHeight/vid.videoWidth));c.width=w;c.height=h;c.getContext('2d').drawImage(vid,0,0,w,h);return c.toDataURL('image/jpeg',0.6);}catch(_){return '';}}
+function touchIndex(){const e=PROJ.find(x=>x.id===curPid);if(!e||source!=='video')return;e.updated=Date.now();const d=curDur();if(d)e.dur=d;const t=thumbNow();if(t)e.thumb=t;saveIndex();}
+function resetSession(){
+  if(playing)pause();const was=restoring;restoring=true;
+  for(const t of TRACKS.slice())removeTrack(t.id);
+  Object.assign(CAM,{gain:0,pan:0,mute:false,solo:false,fx:true,tune:defTune()});trim.a=0;trim.b=null;tuneSel='cam';openCh.clear();sepErr={};lastSaved='';saveWarned=false;
+  restoring=was;
+}
+function hideHome(){$('#home').hidden=true;$('#app').inert=false;const e=PROJ.find(x=>x.id===curPid);$('#appTitle').textContent=e&&source!=='demo'?e.name:'קונסולת וידאו';}
+function goHome(){if(exporting)return;if(playing)pause();saveStateNow();touchIndex();renderHome();$('#home').hidden=false;$('#app').inert=true;$('#home').scrollTop=0;}
+const fmtWhen=t=>{try{return new Date(t).toLocaleDateString('he-IL',{day:'numeric',month:'short'})+', '+new Date(t).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});}catch(_){return '';}};
+function renderHome(){
+  const l=$('#projList'),list=PROJ.slice().sort((a,b)=>b.updated-a.updated);$('#projHead').hidden=!list.length;
+  l.innerHTML=list.map(e=>`<div class="pcard"><button type="button" class="pc-open" data-proj="${e.id}"><span class="pth${e.thumb?'':' none'}"${e.thumb?` style="background-image:url(${e.thumb})"`:''}>${e.thumb?'':(e.kind==='audio'?'<svg viewBox="0 0 24 24"><path d="M2 15c3 0 3-7 6-7s3 9 6 9 3-6 8-6"/></svg>':'<svg viewBox="0 0 24 24"><path d="M4 6h11v12H4zM15 10l5-3v10l-5-3"/></svg>')}</span><span class="pc-t"><b>${esc(e.name)}</b><small>${esc(fmtWhen(e.updated))}${e.dur?' · '+ISO(fmtT(e.dur)):''}</small></span></button><button type="button" class="icb pc-del" data-delproj="${e.id}" aria-label="מחק את הפרויקט ${esc(e.name)}"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button></div>`).join('')
+    ||'<p class="tl-empty">עוד אין פרויקטים. לחצו על "פרויקט חדש" ובחרו סרטון או קובץ סאונד.</p>';
+}
+async function openProject(pid){
+  if(!PROJ.some(x=>x.id===pid))return;$('#homeMsg').textContent='';
+  if(pid===curPid&&source==='video'){hideHome();return;}
+  resetSession();curPid=pid;hideHome();setTab('tracks');$('#srcLabel').textContent='פותח את הפרויקט…';
+  const ok=await restoreProject();hideHome();
+  if(!ok){curPid=null;goHome();$('#homeMsg').textContent='לא הצלחתי לפתוח את הפרויקט הזה. ייתכן שהטלפון מחק את הקובץ שלו כדי לפנות מקום.';}
+}
+$('#homeBtn').addEventListener('click',goHome);
+$('#home').addEventListener('click',e=>{
+  const o=e.target.closest('[data-proj]');if(o){openProject(o.dataset.proj);return;}
+  const d=e.target.closest('[data-delproj]');
+  if(d){if(d.dataset.armed!=='1'){d.dataset.armed='1';d.classList.add('arm');d.setAttribute('aria-label','לחצו שוב כדי למחוק');setTimeout(()=>{if(d.isConnected){d.dataset.armed='0';d.classList.remove('arm');}},3000);return;}
+    const id=d.dataset.delproj;PROJ=PROJ.filter(x=>x.id!==id);saveIndex();DB.delPrefix(id+':').catch(()=>{});if(id===curPid)curPid=null;renderHome();return;}
+  if(e.target.closest('#demoBtn')){if(source==='demo'){curPid=null;hideHome();}else{try{sessionStorage.setItem('kv.demo','1');}catch(_){}location.reload();}}
+});
+async function bootHome(){
+  try{const ix=await DB.get('index');if(Array.isArray(ix))PROJ=ix.filter(x=>x&&x.id);}catch(_){}
+  let demo=false;try{demo=sessionStorage.getItem('kv.demo')==='1';sessionStorage.removeItem('kv.demo');}catch(_){}
+  renderHome();if(demo)hideHome();else $('#app').inert=true;
+}
 /* ---------- trim: play and export only the part between the two handles ---------- */
 const trim={a:0,b:null};
 const trimB=()=>{const d=curDur();return trim.b==null?d:Math.min(trim.b,d);};
@@ -2284,12 +2402,13 @@ function addTrack(name,buf,kind){
   const m8=toMono8k(chs,buf.sampleRate),pk=peaks100(m8),used=TRACKS.map(t=>t.color);
   const tr={id:'t'+uid(),name,kind,buf,dur:buf.duration,m8,peaks:pk.p,norm:pk.norm,color:TCOL.find(c=>!used.includes(c))||TCOL[0],
     off:0,gain:0,pan:0,mute:false,solo:false,fx:true,tune:defTune(),sync:{state:'idle',msg:'עוד לא סונכרן. לחצו על "סנכרון לפי המצלמה".'},g:null,pn:null,src:null};
-  if(kind==='file'||kind==='demo')openCh.add(tr.id);TRACKS.push(tr);ensureTrackNodes(tr);applyMix();trkClock=null;updateTrkCount();renderTracks();return tr;
+  if(kind==='file'||kind==='demo')openCh.add(tr.id);TRACKS.push(tr);saveTrackAudio(tr);ensureTrackNodes(tr);applyMix();trkClock=null;updateTrkCount();renderTracks();return tr;
 }
 function ensureTrackNodes(tr){if(!ctx||!tuneReady||tr.g)return;needPush=true;tr.tn=makeTuner(tr);tr.g=ctx.createGain();tr.pn=ctx.createStereoPanner?ctx.createStereoPanner():null;if(tr.pn)tr.g.connect(tr.pn);tr.tn.connect(tr.g);}
 function removeTrack(id){
   const i=TRACKS.findIndex(t=>t.id===id);if(i<0)return;const tr=TRACKS[i];
   if(tr.src){try{tr.src.stop();}catch(_){}}if(tr.pn)tr.pn.disconnect();if(tr.g){tr.tn.disconnect();tr.g.disconnect();}
+  if(tr.sk&&!restoring&&curPid)DB.del(pk('trk:'+tr.sk)).catch(()=>{});
   TRACKS.splice(i,1);const src=tr.from&&chan(tr.from);if(src&&!stemsOf(src).length)src.mute=false;applyMix();updateTrkCount();renderTracks();tuneChanged();
 }
 const lvl=o=>(o.mute||((CAM.solo||TRACKS.some(t=>t.solo))&&!o.solo))?0:Math.pow(10,o.gain/20);
@@ -2712,6 +2831,7 @@ paintTrim();vid.addEventListener('loadedmetadata',paintTrim);
 (()=>{const pn=$('#panes'),ap=$('#app');pn.addEventListener('scroll',()=>{const y=pn.scrollTop;if(!ap.classList.contains('compact')){if(y>48)ap.classList.add('compact');}else if(y<=2)ap.classList.remove('compact');},{passive:true});})();
 renderChainPresets();renderChain();renderEditor();paintTuneBtn();renderFxRoute();setTab('tracks');
 requestAnimationFrame(frame);
+bootHome();
 window.addEventListener('resize',()=>{eqDirty=true;});
 </script>
 <script>if('serviceWorker' in navigator)addEventListener('load',()=>{navigator.serviceWorker.register('./sw.js').catch(()=>{});});</script>
