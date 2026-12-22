@@ -55,16 +55,91 @@ function explain(err){
   if(/memory|allocation|RangeError/i.test(raw))return 'לא היה מספיק זיכרון בטלפון להפרדה. סגרו אפליקציות אחרות ונסו שוב, או נסו קטע קצר יותר. ('+raw+')';
   return 'ההפרדה נכשלה: '+raw;
 }
+/* ---------- high-quality mode: MDX-Net vocal model "Kim Vocal 2" (from the open UVR model collection). It works on the full
+   complex spectrum up to 22 kHz, where the fast model sees magnitudes up to 11 kHz, and is far cleaner, but about thirty times heavier. ---------- */
+const QN=7680,QH=1024,QF=3072,QT=256,QCH=QH*(QT-1),QTR=QN/2,QGEN=QCH-2*QTR,QM=16384;
+let hq=null,blu=null;
+function fftN(re,im,n,inv){
+  for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t;}}
+  for(let len=2;len<=n;len<<=1){const ang=2*Math.PI/len*(inv?1:-1),wr=Math.cos(ang),wi=Math.sin(ang),h=len>>1;
+    for(let i=0;i<n;i+=len){let cr=1,ci=0;for(let j=0;j<h;j++){const a=i+j,b=a+h,br=re[b]*cr-im[b]*ci,bi=re[b]*ci+im[b]*cr;re[b]=re[a]-br;im[b]=im[a]-bi;re[a]+=br;im[a]+=bi;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t;}}}
+  if(inv)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n;}
+}
+/* a 7680-point transform is not a power of two, so it is done as a chirp convolution (Bluestein) on 16384 points */
+function bluInit(){
+  const cr=new Float64Array(QN),ci=new Float64Array(QN),br=new Float64Array(QM),bi=new Float64Array(QM);
+  for(let n=0;n<QN;n++){const a=Math.PI*((n*n)%(2*QN))/QN;cr[n]=Math.cos(a);ci[n]=-Math.sin(a);}
+  for(let n=0;n<QN;n++){br[n]=cr[n];bi[n]=-ci[n];if(n){br[QM-n]=cr[n];bi[QM-n]=-ci[n];}}
+  fftN(br,bi,QM,false);
+  blu={cr,ci,br,bi,ar:new Float64Array(QM),ai:new Float64Array(QM),win:Float64Array.from({length:QN},(_,i)=>0.5-0.5*Math.cos(2*Math.PI*i/QN))};
+}
+/* in place: (xr,xi) of length 7680 -> its DFT (inv: unscaled inverse) */
+function dft(xr,xi,inv){
+  const {cr,ci,br,bi,ar,ai}=blu;if(inv)for(let n=0;n<QN;n++)xi[n]=-xi[n];
+  ar.fill(0);ai.fill(0);for(let n=0;n<QN;n++){ar[n]=xr[n]*cr[n]-xi[n]*ci[n];ai[n]=xr[n]*ci[n]+xi[n]*cr[n];}
+  fftN(ar,ai,QM,false);for(let k=0;k<QM;k++){const r=ar[k]*br[k]-ai[k]*bi[k];ai[k]=ar[k]*bi[k]+ai[k]*br[k];ar[k]=r;}
+  fftN(ar,ai,QM,true);for(let k=0;k<QN;k++){xr[k]=ar[k]*cr[k]-ai[k]*ci[k];xi[k]=ar[k]*ci[k]+ai[k]*cr[k];}
+  if(inv)for(let n=0;n<QN;n++)xi[n]=-xi[n];
+}
+async function runHQ(L,R){
+  const len=L.length,pad=QGEN-len%QGEN,total=len+pad,oL=new Float32Array(len),oR=new Float32Array(len),win=blu.win;
+  const xr=new Float64Array(QN),xi=new Float64Array(QN),sp=new Float32Array(4*QF*QT),PL=QCH+QN,cl=new Float32Array(PL),cr2=new Float32Array(PL),ol=new Float64Array(PL),or=new Float64Array(PL),env=new Float64Array(PL);
+  for(let m=0;m<QT;m++)for(let i=0;i<QN;i++)env[m*QH+i]+=win[i]*win[i];
+  const chunks=total/QGEN;let ci=0;
+  for(let st=0;st<total;st+=QGEN,ci++){
+    /* the chunk, with the reflect padding the model was trained with */
+    const at=k=>{const g=st-QTR+k;return g>=0&&g<len?g:-1;};
+    for(let i=0;i<PL;i++){let k=i-QN/2;if(k<0)k=-k;else if(k>=QCH)k=2*(QCH-1)-k;const g=at(k);cl[i]=g<0?0:L[g];cr2[i]=g<0?0:R[g];}
+    for(let m=0;m<QT;m++){
+      const o=m*QH;for(let i=0;i<QN;i++){xr[i]=cl[o+i]*win[i];xi[i]=cr2[o+i]*win[i];}
+      dft(xr,xi,false);
+      for(let k=0;k<QF;k++){const j=k?QN-k:0,ar=xr[k],ai=xi[k],br=xr[j],bi=xi[j],q=k*QT+m;
+        sp[q]=0.5*(ar+br);sp[QF*QT+q]=0.5*(ai-bi);sp[2*QF*QT+q]=0.5*(ai+bi);sp[3*QF*QT+q]=0.5*(br-ar);}
+    }
+    postMessage({t:'run',p:(ci+0.1)/chunks});
+    const res=await hq.run({input:new ort.Tensor('float32',sp,[1,4,QF,QT])}),y=res.output.data;
+    ol.fill(0);or.fill(0);
+    for(let m=0;m<QT;m++){
+      xr.fill(0);xi.fill(0);
+      for(let k=0;k<QF;k++){const q=k*QT+m,lr=y[q],li=y[QF*QT+q],rr=y[2*QF*QT+q],ri=y[3*QF*QT+q],j=k?QN-k:0;
+        xr[k]=lr-ri;xi[k]=li+rr;if(j!==k){xr[j]=lr+ri;xi[j]=rr-li;}}
+      dft(xr,xi,true);const o=m*QH;for(let i=0;i<QN;i++){ol[o+i]+=xr[i]/QN*win[i];or[o+i]+=xi[i]/QN*win[i];}
+    }
+    for(let k=QTR;k<QTR+QGEN;k++){const g=st-QTR+k;if(g>=0&&g<len){const i=k+QN/2;oL[g]=ol[i]/env[i]*1.009;oR[g]=or[i]/env[i]*1.009;}}
+    postMessage({t:'run',p:(ci+1)/chunks});
+  }
+  return [oL,oR];
+}
+let ortReady=false;
+async function initOrt(share){
+  if(ortReady)return;
+  const wasm=await get('./'+WASM.name,{at:0,size:WASM.size},share);
+  const url=URL.createObjectURL(new Blob([wasm],{type:'application/wasm'}));
+  ort.env.wasm.numThreads=1;ort.env.wasm.simd=SIMD;ort.env.wasm.proxy=false;
+  ort.env.wasm.wasmPaths={'ort-wasm-simd.wasm':url,'ort-wasm.wasm':url};ortReady=true;
+}
 onmessage=async e=>{
   try{
-    if(!session){
-      const wasm=await get('./'+WASM.name,{at:0,size:WASM.size},0.4);
-      const url=URL.createObjectURL(new Blob([wasm],{type:'application/wasm'}));
-      ort.env.wasm.numThreads=1;ort.env.wasm.simd=SIMD;ort.env.wasm.proxy=false;
-      ort.env.wasm.wasmPaths={'ort-wasm-simd.wasm':url,'ort-wasm.wasm':url};
-      const model=await get('./vocals.bin',{at:0.4,size:19687050},1);
-      session=await ort.InferenceSession.create(model,{executionProviders:['wasm'],graphOptimizationLevel:'all'});
+    let out;
+    if(e.data.hq){
+      if(!hq){
+        if(session){try{await session.release();}catch(_){}session=null;}
+        await initOrt(0.12);const P=[22253072,22253072,22253070],parts=[];let done=0;const tot=66759214;
+        for(let i=0;i<3;i++){parts.push(await get('./mdx.'+i+'.bin',{at:0.12+0.88*done/tot,size:P[i]},0.12+0.88*(done+P[i])/tot));done+=P[i];}
+        const all=new Uint8Array(parts.reduce((a,p)=>a+p.length,0));let o=0;for(const p of parts){all.set(p,o);o+=p.length;}parts.length=0;
+        postMessage({t:'prep'});
+        hq=await ort.InferenceSession.create(all,{executionProviders:['wasm'],graphOptimizationLevel:'all'});bluInit();
+      }
+      out=await runHQ(e.data.L,e.data.R);
+    }else{
+      if(!session){
+        if(hq){try{await hq.release();}catch(_){}hq=null;}
+        await initOrt(0.4);
+        const model=await get('./vocals.bin',{at:0.4,size:19687050},1);
+        session=await ort.InferenceSession.create(model,{executionProviders:['wasm'],graphOptimizationLevel:'all'});
+      }
+      out=await run(e.data.L,e.data.R);
     }
-    const [l,r]=await run(e.data.L,e.data.R);postMessage({t:'done',L:l,R:r},[l.buffer,r.buffer]);
+    postMessage({t:'done',L:out[0],R:out[1]},[out[0].buffer,out[1].buffer]);
   }catch(err){postMessage({t:'err',m:explain(err)});}
 };

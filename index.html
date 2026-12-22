@@ -482,6 +482,7 @@ select,.btn,.save-row input{border-radius:12px;box-shadow:var(--edge);font-weigh
 .export .lufs output:first-child{color:var(--amber)}.export .prog i,.prog i{background:var(--grad)}
 .installbar{box-shadow:inset 0 0 0 1px rgba(63,208,255,.25)}
 #trkAdd{flex:1 1 140px}
+.sepq{width:100%}.sepq .hb{flex:1 1 0}.sepn{margin:0;font-size:13.5px;line-height:1.45;color:var(--muted)}
 .u-body{grid-template-columns:auto minmax(0,1fr) auto auto auto;gap:8px}.u-more{width:36px;height:40px;background:none;box-shadow:none;color:var(--muted)}.u-more[aria-expanded=true]{color:var(--amber);background:var(--amber-soft)}.u-more svg{stroke-width:3}
 .u-menu{display:grid;gap:10px;margin:8px 0 4px;padding:12px;border-radius:14px;background:var(--lcd-bg);box-shadow:inset 0 0 0 1px var(--line)}.u-menu.row{display:flex;flex-wrap:wrap;gap:8px}.u-menu.row .btn{flex:1 1 auto}.u-menu .picker{padding:0}.u-menu .note{margin:0}
 .home{position:fixed;inset:0;z-index:30;overflow-y:auto;-webkit-overflow-scrolling:touch;background:radial-gradient(120% 55% at 50% -8%,#16273c 0,var(--room) 62%) var(--room);padding:calc(env(safe-area-inset-top,0px) + 28px) max(16px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 32px) max(16px,env(safe-area-inset-left,0px))}
@@ -2998,7 +2999,7 @@ function laneHTML(tr,isCam){
     <div class="ch-fad"><input type="range" class="fad" min="-60" max="12" step="0.5" data-p="${a}gain" aria-label="עוצמה: ${nm}"><output class="fo" data-zero="${a}gain" title="לחיצה מאפסת"></output></div>
     <div class="ch-more"${open?'':' hidden'}>
       <div class="line">${K(a+'pan','PAN',-1,1,0.01,'pan',0,'s')}<button type="button" class="hb" data-tune="${tr.id}" aria-pressed="${tr.tune.on}">אוטוטיון</button>${isCam?'':`<button type="button" class="btn sm danger" data-rm="${tr.id}">הסר</button>`}</div>
-      ${canSplit(tr)?(sepOn===tr.id?`<p class="syncst" role="status">מפריד את השירה… אפשר לעקוב בלשונית אוטוטיון.</p>`:`<div class="line"><button type="button" class="btn sm" data-sep="${tr.id}"${sepOn?' disabled':''}>הפרד שירה מהכלים לשני ערוצים</button></div>${sepErr[tr.id]?`<p class="syncst warn">${esc(sepErr[tr.id])}</p>`:''}`):''}
+      ${canSplit(tr)?(sepOn===tr.id?`<p class="syncst" role="status">מפריד את השירה… אפשר לעקוב בלשונית אוטוטיון.</p>`:`${sepQ()}<div class="line"><button type="button" class="btn sm" data-sep="${tr.id}"${sepOn?' disabled':''}>הפרד שירה מהכלים לשני ערוצים</button></div>${sepErr[tr.id]?`<p class="syncst warn">${esc(sepErr[tr.id])}</p>`:''}`):''}
       ${isCam?`<p class="syncst">${CAM.m8?'הרפרנס לסנכרון של שאר הערוצים.':'אין ניתוח אודיו לקובץ הזה, אז אין סנכרון אוטומטי.'}</p>`:`
       <div class="offrow"><span class="offlcd" id="off-${tr.id}">${fmtOff(tr.off)}</span><span class="nudge">${[-100,-10,-1,1,10,100].map(v=>`<button type="button" class="hb plain" data-nudge="${tr.id}" data-ms="${v}" aria-label="הזז ${v} מילישניות">${v>0?'+':'−'}${Math.abs(v)}</button>`).join('')}</span><span class="tag">ms</span></div>
       <div class="line"><button type="button" class="btn sm primary" data-sync="${tr.id}"${st.state==='run'?' disabled':''}>סנכרון לפי המצלמה</button><button type="button" class="btn sm" data-zero="${tr.id}">איפוס</button>${(st.state==='done'||st.state==='warn')&&!CAM.mute?'<button type="button" class="btn sm" data-camoff>השתק את המצלמה</button>':''}</div>
@@ -3128,6 +3129,9 @@ document.addEventListener('click',e=>{
 });
 
 /* ---------- voice separation: runs on the device in a worker, adds "voice" and "instruments" channels ---------- */
+const sepQ=()=>`<div class="seg sepq" role="radiogroup" aria-label="איכות ההפרדה"><button type="button" class="hb" role="radio" data-sepq="0" aria-checked="${!sepHQ}">מהיר</button><button type="button" class="hb" role="radio" data-sepq="1" aria-checked="${sepHQ}">איכות גבוהה</button></div><p class="sepn">${sepHQ?'נקי ומדויק בהרבה, אבל איטי: כמה דקות לכל דקה של שיר, והורדה ראשונה של כ־77MB.':'מוכן תוך שניות, אבל פוגע מעט בסאונד.'}</p>`;
+let sepHQ=store.get('kv.sepHQ')===true;
+document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-sepq]');if(!b||sepOn)return;sepHQ=b.dataset.sepq==='1';store.set('kv.sepHQ',sepHQ);renderTune();renderTracks();});
 let sepW=null,sepOn=null,sepP=0,sepT='',sepErr={},camFile=null,camAB=null;
 const stemsOf=c=>TRACKS.filter(t=>t.from===c.id);
 async function pcm441(c){
@@ -3146,14 +3150,15 @@ function paintSep(){const i=$('#sepProg'),t=$('#sepTxt');if(i)i.style.width=(sep
 async function separate(c,mixOnly){
   if(sepOn)return;if(TRACKS.length+2>MAXT){sepErr[c.id]='צריך שני ערוצים פנויים. הסירו ערוץ ונסו שוב.';renderTune();return;}
   sepOn=c.id;delete sepErr[c.id];sepP=0;sepT='קורא את הקובץ…';renderTune();await idle();
+  let wl=null;try{if(navigator.wakeLock)wl=await navigator.wakeLock.request('screen');}catch(_){}
   const file=camFile;
   try{
     const [L,R]=await pcm441(c);
     if(!sepW)sepW=new Worker('./sep-worker.js',{type:'module'});
     const v=await new Promise((ok,no)=>{
       sepW.onerror=e=>{if(e&&e.preventDefault)e.preventDefault();if(sepW)sepW.terminate();sepW=null;no(new Error('מנוע ההפרדה לא עלה בדפדפן הזה'+(e&&e.message?' ('+e.message+')':'.')));};
-      sepW.onmessage=e=>{const m=e.data;if(m.t==='load'){sepP=m.p*0.3;sepT='טוען את מנוע ההפרדה, רק בפעם הראשונה (כ־40MB)…';}else if(m.t==='run'){sepP=0.3+m.p*0.7;sepT='מפריד את השירה… '+Math.round(m.p*100)+'%. השאירו את המסך דלוק.';}else if(m.t==='done')ok([m.L,m.R]);else{/* a failed engine is thrown away, so the next try starts with clean memory */if(sepW)sepW.terminate();sepW=null;no(new Error(m.m));}paintSep();};
-      sepW.postMessage({L,R});
+      sepW.onmessage=e=>{const m=e.data;if(m.t==='load'){sepP=m.p*0.2;sepT=sepHQ?'מוריד את מנוע האיכות הגבוהה, רק בפעם הראשונה (כ־77MB)…':'טוען את מנוע ההפרדה, רק בפעם הראשונה (כ־30MB)…';}else if(m.t==='prep'){sepT='מכין את המנוע…';}else if(m.t==='run'){sepP=0.2+m.p*0.8;sepT='מפריד את השירה… '+Math.round(m.p*100)+'%. '+(sepHQ?'באיכות גבוהה זה לוקח כמה דקות. ':'')+'השאירו את המסך דלוק.';}else if(m.t==='done')ok([m.L,m.R]);else{/* a failed engine is thrown away, so the next try starts with clean memory */if(sepW)sepW.terminate();sepW=null;no(new Error(m.m));}paintSep();};
+      sepW.postMessage({L,R,hq:sepHQ});
     });
     if(c===CAM&&file!==camFile)throw new Error('הקובץ הוחלף באמצע. הפעילו שוב.');
     if(c!==CAM&&!TRACKS.includes(c))throw new Error('הערוץ הוסר באמצע.');
@@ -3165,6 +3170,7 @@ async function separate(c,mixOnly){
     if(!mixOnly)Object.assign(vt.tune,{on:true},TPRE[1][1],{range:c.tune.range});c.tune.on=false;c.mute=true;c.solo=false;tuneSel=vt.id;trkClock=null;applyMix();renderTracks();tuneChanged();
     sepOn=null;renderTune();if(mixOnly)renderTracks();else await detectKey();
   }catch(err){sepErr[c.id]=(err&&err.message)||'ההפרדה נכשלה.';}
+  try{if(wl)wl.release();}catch(_){}
   sepOn=null;renderTune();renderTracks();
 }
 function sepCard(c){
@@ -3173,7 +3179,7 @@ function sepCard(c){
   if(sepOn===c.id)return `<div class="split"><h2>מפריד שירה מהכלים</h2><div class="prog"><i id="sepProg" style="width:${sepP*100}%"></i></div><p id="sepTxt" role="status">${esc(sepT)}</p></div>`;
   if(stemsOf(c).length)return '<p class="tnote">הערוץ הזה כבר הופרד והושתק. עובדים על ערוץ השירה.</p>';
   if(c===CAM&&source==='demo')return `<div class="split"><h2>תקן רק את השירה</h2><p>פתחו וידאו או שיר, והאפליקציה תפריד את השירה מהכלים ותתקן רק אותה.</p><span class="btn filebtn">פתח וידאו או שיר<input type="file" data-open accept="video/*,audio/*,.mp4,.mov,.m4v,.m4a,.mp3,.wav,.aif,.aiff,.caf,.aac" aria-label="פתח וידאו או שיר"></span></div>`;
-  return `<div class="split"><h2>תקן רק את השירה</h2><p>${sepErr[c.id]?esc(sepErr[c.id]):'מפריד את השירה מהכלים ומפעיל עליה אוטוטיון. הכלים נשארים כמו שהם. הקובץ לא יוצא מהמכשיר.'}</p><button type="button" class="btn" id="sepGo"${sepOn?' disabled':''}>הפרד שירה מהכלים</button></div>`;
+  return `<div class="split"><h2>תקן רק את השירה</h2><p>${sepErr[c.id]?esc(sepErr[c.id]):'מפריד את השירה מהכלים ומפעיל עליה אוטוטיון. הכלים נשארים כמו שהם. הקובץ לא יוצא מהמכשיר.'}</p>${sepQ()}<button type="button" class="btn" id="sepGo"${sepOn?' disabled':''}>הפרד שירה מהכלים</button></div>`;
 }
 
 /* ---------- auto-tune: one tuner per audio channel, before the mix; the key belongs to the song ---------- */
