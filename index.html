@@ -361,7 +361,7 @@ select,.btn,.save-row input{height:44px;border-radius:10px;border:0;background:v
 .back{justify-self:start;display:flex;align-items:center;gap:4px;min-height:44px;padding:0;border:0;background:none;color:var(--amber);font-size:16px;font-weight:600}
 .strip{background:none;box-shadow:none;padding:0}.strip .lcdsel{flex:1 1 100%;font-size:16px;background:var(--panel2);box-shadow:none;text-shadow:none}
 [class*="th-"]{--pl:var(--panel);--pl2:var(--panel);--ink:var(--fg);--ink2:var(--muted);--cap1:#5a616e;--cap2:#3f4550;--capl:#fff;--arc:var(--led)}
-.th-master{--led:#ffc24b}.th-tune{--led:var(--voice)}.th-denoise{--led:#6fe3c4}.th-dereverb{--led:#c3a4ff}
+.th-master{--led:#ffc24b}.th-tune{--led:var(--voice)}.th-denoise{--led:#6fe3c4}.th-dereverb{--led:#c3a4ff}.th-declick{--led:#ffb86b}.th-dehum{--led:#8fd3ff}
 .face{background:var(--panel);box-shadow:none;border-radius:16px;padding:18px 14px 20px;gap:20px;grid-template-columns:minmax(0,1fr)}.face::before,.rule,.fp-brand,.fp-model{display:none}.face.byp{filter:none;opacity:.6}
 .fp-top{padding:0}.fp-title{margin:0;font-size:19px;font-weight:700;flex:1}.led,.led.on{box-shadow:none}
 .sec-t{font-size:14px;letter-spacing:0;text-transform:none;font-weight:600;justify-content:center}.sec-t::before,.sec-t::after{display:none}
@@ -1178,7 +1178,45 @@ function DSPModule(){
     }
   }
 
-  const CLS={eq:EQ,comp:Comp,gate:Gate,deess:DeEss,sat:Sat,trans:Trans,reverb:Reverb,delay:Delay,chorus:Chorus,width:Width,denoise:Denoise,dereverb:DeReverb};
+  /* click repair: a click is a burst far above the recent high-frequency level that is over within a millisecond or two.
+     The signal runs 160 samples late, so a click is found before it is heard and the gap is bridged from the samples around it.
+     Anything longer than the set length is a real transient and is left alone. */
+  class DeClick{
+    constructor(sr){this.sr=sr;this.LA=160;this.M=511;this.bL=new Float32Array(512);this.bR=new Float32Array(512);this.w=0;this.n=0;this.x1=0;this.x2=0;this.env=1e-3;this.st=0;this.cs=0;this.q=0;this.len=0;this.ho=0;this.mx=0;this.count=0;}
+    set(p){this.p=p;this.thr=60/clamp(p.sens,0.5,10);this.maxN=Math.max(4,Math.min(this.LA-24,Math.round(p.len/1000*this.sr)));this.ec=Math.exp(-1/(this.sr*0.03));}
+    fix(a,b){
+      const M=this.M,n=this.n,w=this.w,N=b-a+1,pa=(w-(n-(a-1)))&M,pb=(w-(n-(b+1)))&M;
+      for(const buf of [this.bL,this.bR]){const ya=buf[pa],yb=buf[pb];for(let k=0;k<N;k++)buf[(pa+1+k)&M]=ya+(yb-ya)*(k+1)/(N+1);}
+      this.mx=8;this.count++;
+    }
+    process(L,R,n){
+      const M=this.M,LA=this.LA,bL=this.bL,bR=this.bR,thr=this.thr,ec=this.ec;let w=this.w,x1=this.x1,x2=this.x2,env=this.env;
+      for(let i=0;i<n;i++){
+        const l=L[i],r=R[i],m=(l+r)*0.5;w=(w+1)&M;bL[w]=l;bR[w]=r;this.n++;this.w=w;
+        const d=Math.abs(m-2*x1+x2);x2=x1;x1=m;
+        if(this.ho>0){this.ho--;env=ec*env+(1-ec)*d;}
+        else if(this.st===0){if(d>thr*env+2e-4){this.st=1;this.cs=this.n-3;this.q=0;this.len=0;}else env=ec*env+(1-ec)*d;}
+        else{
+          this.len++;
+          if(d>thr*env*0.5+2e-4)this.q=0;
+          else if(++this.q>=8){this.st=0;const ce=this.n-6;if(ce-this.cs+1<=this.maxN)this.fix(this.cs,ce);}
+          if(this.st===1&&this.len>this.maxN+8){this.st=0;this.ho=Math.round(this.sr*0.02);}
+        }
+        const o=(w-LA)&M;L[i]=bL[o];R[i]=bR[o];
+      }
+      this.x1=x1;this.x2=x2;this.env=env;
+    }
+    act(){const v=this.mx;this.mx*=0.75;return v<0.5?0:v;}
+  }
+  /* mains hum: narrow notches on the mains frequency and its harmonics */
+  class DeHum{
+    constructor(sr){this.sr=sr;this.L=[];this.R=[];for(let i=0;i<8;i++){this.L.push(new Biquad());this.R.push(new Biquad());}this.k=0;}
+    set(p){this.p=p;this.k=clamp(Math.round(p.harm),1,8);for(let i=0;i<this.k;i++){const f=p.freq*(i+1);if(f>this.sr*0.45){this.k=i;break;}const c=coefs('notch',f,0,p.q*(i+1)*0.6+p.q*0.4,this.sr);this.L[i].set(c);this.R[i].set(c);}}
+    process(L,R,n){for(let j=0;j<this.k;j++){const a=this.L[j],b=this.R[j];for(let i=0;i<n;i++){L[i]=a.p(L[i]);R[i]=b.p(R[i]);}}}
+    act(){return 0;}
+  }
+
+  const CLS={eq:EQ,comp:Comp,gate:Gate,deess:DeEss,sat:Sat,trans:Trans,reverb:Reverb,delay:Delay,chorus:Chorus,width:Width,denoise:Denoise,dereverb:DeReverb,declick:DeClick,dehum:DeHum};
   class Engine{
     constructor(sr){
       this.sr=sr;this.inst={};this.chain=[];this.lim=new Limiter(sr);this.loud=new Loud(sr);this.limOn=true;
@@ -1339,7 +1377,7 @@ const RTYPES={room:{predelay:8,decay:0.7,size:0.7,damp:0.5},hall:{predelay:25,de
 const RNAME={room:'חדר',hall:'אולם',plate:'פלייט',chamber:'צ׳יימבר'};
 const SATNAME={tape:'טייפ',tube:'טיוב',clip:'קליפ'};
 const BCOL=['--b1','--b2','--b3','--b4','--b5','--b6'];
-const MODEL={eq:'EQ-6D',gate:'GATE-2',deess:'DS-1',sat:'TUBE-3',trans:'TS-2',reverb:'VERB-8',delay:'ECHO-5',chorus:'CHO-3',width:'UTIL-1',denoise:'NR-1',dereverb:'DRV-1'};
+const MODEL={eq:'EQ-6D',gate:'GATE-2',deess:'DS-1',sat:'TUBE-3',trans:'TS-2',reverb:'VERB-8',delay:'ECHO-5',chorus:'CHO-3',width:'UTIL-1',denoise:'NR-1',dereverb:'DRV-1',declick:'DCK-1',dehum:'HUM-1'};
 const CMODEL={opto:'OPTO-2',fet:'FET-1',vca:'VCA-4'};
 const modelOf=i=>i.type==='comp'?CMODEL[i.p.model]:MODEL[i.type];
 const themeOf=i=>i.type==='comp'?'th-comp-'+i.p.model:'th-'+i.type;
@@ -1354,6 +1392,7 @@ const DEV={
       ['קול: נוכחות ובהירות',{hp:{on:true,freq:80,slope:24},bands:[{freq:180,gain:-1.5},{freq:300,dyn:true,thr:-30,range:5},{freq:800,gain:-1},{freq:3500,gain:2.5,q:0.9},{freq:7000,q:3,dyn:true,thr:-38,range:6,att:1,rel:60},{freq:12000,gain:2}]}],
       ['ניקוי בוץ',{hp:{on:true,freq:60,slope:24},bands:[{},{freq:250,gain:-2,q:1.2,dyn:true,thr:-28,range:6},{freq:500,gain:-2,q:1.5},{},{},{}]}],
       ['תופים: פאנץ׳',{bands:[{freq:60,gain:3},{freq:400,gain:-3,q:1.5},{},{freq:4000,gain:3},{},{freq:10000,gain:2}]}],
+      ['ניקוי רוח ורעידות',{hp:{on:true,freq:120,slope:24},bands:[{freq:180,gain:-2},{},{},{},{},{}]}],
       ['רדיו / טלפון',{hp:{on:true,freq:400,slope:48},lp:{on:true,freq:3500,slope:48},bands:[{},{},{},{freq:1500,gain:4,q:1},{},{}]}],
       ['שטוח',{hp:{on:false}}]],
     sum:p=>{const on=p.bands.filter(b=>b.on),dyn=on.filter(b=>b.dyn&&b.type!=='notch');return `${on.length} פסים · ${dyn.length} דינמיים${p.hp.on?' · HPF '+F.hz(p.hp.freq):''}`;},
@@ -1504,6 +1543,29 @@ const DEV={
     face:(i)=>{const a='@'+i.id+'.';return ladder(LAD.ds,'REVERB REDUCTION')
       +krow(K(a+'amount','AMOUNT',0,1,0.01,'pct',0,'l'),K(a+'time','TAIL',0.1,1.5,0.01,'s',1,'l'))
       +krow(K(a+'depth','MAX CUT',3,24,0.5,'db',0,'m'));}},
+  declick:{name:'ניקוי קליקים',desc:'מתקן קליקים, פופים קצרים ורעשי פה',meter:{max:8},
+    hint:'מזהה קפיצות קצרות מאוד בסאונד ומגשר עליהן. המד מהבהב בכל קליק שתוקן. אם הוא מהבהב כל הזמן וההתקפות של הצלילים מתרככות, מורידים SENSITIVITY. MAX LENGTH קובע עד איזה אורך רעש נחשב קליק. מוסיף עיכוב של כ־3 אלפיות שנייה.',
+    def:()=>({sens:5,len:1.5}),
+    presets:[
+      ['רגיל',{sens:5,len:1.5}],
+      ['עדין',{sens:3,len:1}],
+      ['רעשי פה',{sens:7,len:0.8}],
+      ['קליקים דיגיטליים',{sens:6,len:0.5}],
+      ['פצפוצים חזקים',{sens:8,len:2.5}]],
+    sum:p=>`רגישות ${ISO(p.sens.toFixed(1))} · עד ${F.ms(p.len)}`,
+    face:(i)=>{const a='@'+i.id+'.';return ladder([1,2,3,4,5,6,7,8],'CLICKS REPAIRED')
+      +krow(K(a+'sens','SENSITIVITY',1,10,0.1,'q',0,'l'),K(a+'len','MAX LENGTH',0.3,2.8,0.1,'ms',0,'l'));}},
+  dehum:{name:'ניקוי זמזום',desc:'מסיר זמזום חשמל של 50 או 60 הרץ וההרמוניות שלו',
+    hint:'בישראל ובאירופה החשמל הוא 50 Hz, ובארה"ב 60 Hz. HARMONICS קובע כמה כפולות של התדר לנקות. Q גבוה חותך צר יותר ופוגע פחות בצליל.',
+    def:()=>({freq:50,harm:4,q:30}),
+    presets:[
+      ['50 Hz רגיל',{freq:50,harm:4,q:30}],
+      ['50 Hz עמוק',{freq:50,harm:8,q:20}],
+      ['60 Hz רגיל',{freq:60,harm:4,q:30}],
+      ['60 Hz עמוק',{freq:60,harm:8,q:20}]],
+    sum:p=>`${F.hz(p.freq)} · ${Math.round(p.harm)} הרמוניות`,
+    face:(i)=>{const a='@'+i.id+'.';return line(seg(a+'freq',[[50,'50 Hz'],[60,'60 Hz']],'תדר החשמל'))
+      +krow(K(a+'harm','HARMONICS',1,8,1,'num',0,'l'),K(a+'q','Q',8,80,1,'num',1,'l'));}},
   width:{name:'סטריאו ויוטיליטי',desc:'רוחב, בס במונו, פאן, פאזה וגיין',
     hint:'השדה מראה את רוחב הסטריאו ואת האיזון. BASS MONO שומר את הבס במרכז.',
     def:()=>({width:1,monoOn:false,monoBelow:120,gain:0,pan:0,polL:false,polR:false,mono:false}),
@@ -1518,8 +1580,8 @@ const DEV={
       +krow(K(a+'width','WIDTH',0,2,0.01,'pct',0,'l'),K(a+'pan','BALANCE',-1,1,0.01,'pan',0,'m'),K(a+'gain','GAIN',-24,24,0.5,'db',0,'m'),p.monoOn?K(a+'monoBelow','MONO BELOW',40,300,1,'hz',1,'m'):'')
       +line(sw(a+'monoOn','BASS MONO'),sw(a+'mono','MONO'),sw(a+'polL','Ø L','var(--led-r)'),sw(a+'polR','Ø R','var(--led-r)'));}}
 };
-const ORDER=['eq','comp','denoise','dereverb','gate','deess','sat','trans','reverb','delay','chorus','width'];
-const MAXI=12;
+const ORDER=['eq','comp','denoise','dereverb','declick','dehum','gate','deess','sat','trans','reverb','delay','chorus','width'];
+const MAXI=16;
 const KNOB_HINT=' כפתורים: גוררים למעלה או למטה, ולחיצה כפולה מחזירה לברירת המחדל.';
 
 function makeInst(type,presetName){
@@ -2413,7 +2475,7 @@ async function renderMix(onProg){
   const eng=new Engine(sr),snap=snapshot();snap.compare=false;eng.set(snap);
   /* delay compensation, export only: every device that looks ahead (noise and reverb reduction: 512 samples each; the limiter: 1.5 ms;
      auto-tune: 22 ms) is measured, and each channel is read that much earlier, so everything lands exactly on its place in the picture */
-  const latOf=ch=>(ch||[]).reduce((a,x)=>a+(!x.bypass&&(x.type==='denoise'||x.type==='dereverb')?512:0),0);
+  const latOf=ch=>(ch||[]).reduce((a,x)=>a+(x.bypass?0:x.type==='denoise'||x.type==='dereverb'?512:x.type==='declick'?160:0),0);
   const mLat=latOf(MAST),lLat=P.master.on!==false&&P.master.limiter?Math.max(8,Math.round(sr*0.0015)):0;let PRE=0;
   for(const c of live){c.lat=latOf(c.o.chain)+(c.o.fx===false?0:mLat);if(c.lat>PRE)PRE=c.lat;}
   const D=(act?Math.round(sr*0.022):0)+lLat,total=N+D,oL=new Float32Array(N),oR=new Float32Array(N);
