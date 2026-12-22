@@ -496,11 +496,12 @@ select,.btn,.save-row input{border-radius:12px;box-shadow:var(--edge);font-weigh
 form.pcard.ren{grid-template-columns:76px minmax(0,1fr) auto;gap:10px}.pc-in{height:44px;min-width:0;border:0;border-radius:12px;background:var(--lcd-bg);box-shadow:inset 0 0 0 1.5px var(--amber);color:var(--fg);font:inherit;font-size:17px;padding-inline:12px}
 .racksel{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}.racksel .tch .cnt{background:var(--panel2);color:var(--fg);font-style:normal}
 .rswitch{display:flex;align-items:center;gap:12px;background:var(--card);box-shadow:var(--edge);border-radius:14px;padding:10px 14px}.rswitch span{flex:1;font-size:15px;line-height:1.35}
+.chpow{width:40px;height:34px;background:none;box-shadow:none;color:var(--ok)}.chpow[aria-pressed=false]{color:var(--muted)}.chpow svg{width:20px;height:20px}
+.lane.dis{padding-block:8px;opacity:.6;box-shadow:var(--edge)}.distag{font-size:13px;color:var(--muted)}
 #appTitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .trimcv{display:block;width:100%;height:68px;border-radius:12px;background:var(--lcd-bg);touch-action:none;cursor:ew-resize}
 .trow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.trow>span{flex:0 0 52px;color:var(--muted);font-size:14px}.trow output{flex:1 1 60px;font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;text-align:start}.trow .hb{min-width:44px;min-height:40px}.trow p{flex:1 1 180px;min-width:0}
-@media (max-width:899px){.screen{transition:height .22s ease,opacity .18s ease,margin .22s ease}.app.compact .screen,.app.compact .screen:has(#vid[hidden]){height:0;opacity:0;margin-bottom:-8px;pointer-events:none}}
-@media (prefers-reduced-motion:reduce){.screen{transition:none}}
+#panes>.screen{width:100%;max-width:720px;margin:0 auto 16px}
 .sub{margin:6px 0 -6px;font-size:13px;font-weight:500;color:var(--muted)}
 .adv summary{list-style:none;display:flex;align-items:center;justify-content:space-between;min-height:50px;padding:0 16px;border-radius:14px;background:var(--chip);box-shadow:inset 0 0 0 1px var(--line);font-weight:500;cursor:pointer}.adv summary::-webkit-details-marker{display:none}.adv summary::after{content:"";width:8px;height:8px;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(45deg);margin-top:-4px}.adv[open] summary::after{transform:rotate(-135deg);margin-top:4px}.adv[open] summary{margin-bottom:12px}
 #tuneBody .pitch{padding:12px 12px 8px;border-radius:14px}#tuneBody .fp-top+.keysel{margin-top:-6px}
@@ -1805,7 +1806,7 @@ async function initAudio0(){
     sp.onaudioprocess=e=>{const ib=e.inputBuffer,ob=e.outputBuffer,four=ib.numberOfChannels>=4;const l=ib.getChannelData(0),r=ib.numberOfChannels>1?ib.getChannelData(1):l;eng.process(l,r,ob.getChannelData(0),ob.getChannelData(1),ob.length,four?ib.getChannelData(2):null,four?ib.getChannelData(3):null);onMeters(eng.takeMeters());};
     fx=sp;send=m=>{if(m.t==='p')eng.set(m.p);else if(m.t==='r')eng.resetLoud();};engineKind='ScriptProcessor (גיבוי)';
   }
-  tuneReady=true;camIn=makeTuner(CAM);CAM.fxn=makeChanFx(CAM);camIn.connect(CAM.fxn);CAM.fxn.connect(camGain);
+  tuneReady=true;camIn=makeTuner(CAM);camIn.connect(camGain);
   if(spIn){const a=ctx.createChannelSplitter(2),b=ctx.createChannelSplitter(2);bus.connect(a);dryBus.connect(b);a.connect(spIn,0,0);a.connect(spIn,1,1);b.connect(spIn,0,2);b.connect(spIn,1,3);spIn.connect(fx);}else{bus.connect(fx,0,0);dryBus.connect(fx,0,1);}fx.connect(analyser);analyser.connect(ctx.destination);if(recDest)fx.connect(recDest);
   demoBuf=ctx.createBuffer(2,demo.L.length,demo.sr);demoBuf.copyToChannel(demo.L,0);demoBuf.copyToChannel(demo.R,1);
   if(source==='video')attachVideo();
@@ -1827,7 +1828,12 @@ function makeChanFx(o){
   }
   return node;
 }
-function pushChanFx(){for(const c of [CAM,...TRACKS])if(c.fsend)c.fsend({t:'p',p:chanSnap(c)});}
+function wireChan(o){
+  const tn=o===CAM?camIn:o.tn,g=o===CAM?camGain:o.g;if(!tn||!g)return;const want=!o.dis&&(o.chain||[]).some(x=>!x.bypass);
+  if(want&&!o.fxOn){if(!o.fxn)o.fxn=makeChanFx(o);try{tn.disconnect();}catch(_){}tn.connect(o.fxn);o.fxn.connect(g);o.fxOn=true;}
+  else if(!want&&o.fxOn){try{tn.disconnect();o.fxn.disconnect();}catch(_){}tn.connect(g);o.fxOn=false;}
+}
+function pushChanFx(){for(const c of [CAM,...TRACKS]){wireChan(c);if(c.fxOn&&c.fsend)c.fsend({t:'p',p:chanSnap(c)});}}
 function attachVideo(){if(!mediaNode&&ctx&&tuneReady){mediaNode=ctx.createMediaElementSource(vid);mediaNode.connect(camIn);}}
 function demoTime(){if(!playing||source!=='demo'||!ctx)return demoPos;const t=ctx.currentTime-demoStart;return loop?t%demo.dur:Math.min(t,demo.dur);}
 function startDemo(at){
@@ -2144,7 +2150,7 @@ function saveTrackAudio(tr){
   DB.set(pk('trk:'+tr.sk),{chs,sr:tr.buf.sampleRate}).catch(saveFail);
 }
 function projState(){
-  const pick=o=>({gain:o.gain,pan:o.pan,mute:o.mute,solo:o.solo,fx:o.fx!==false,tune:o.tune,chain:o.chain||[]}),skOf=id=>id==='cam'?'cam':((chan(id)||{}).sk||null);
+  const pick=o=>({gain:o.gain,pan:o.pan,mute:o.mute,solo:o.solo,dis:!!o.dis,fx:o.fx!==false,tune:o.tune,chain:o.chain||[]}),skOf=id=>id==='cam'?'cam':((chan(id)||{}).sk||null);
   return {v:1,rack:{chain:MAST,master:P.master},song:SK,cam:pick(CAM),trim:{a:trim.a,b:trim.b},sel:skOf(tuneSel)||'cam',tracks:TRACKS.filter(t=>t.sk).map(t=>Object.assign(pick(t),{sk:t.sk,name:t.name,kind:t.kind,color:t.color,off:t.off,stem:t.stem||null,from:t.from?skOf(t.from):null,sync:t.sync&&t.sync.state!=='run'?t.sync:null}))};
 }
 function saveStateNow(){if(restoring||!persistable())return;let j;try{j=JSON.stringify(projState());}catch(_){return;}if(j===lastSaved)return;lastSaved=j;DB.set(pk('state'),JSON.parse(j)).catch(saveFail);touchIndex();}
@@ -2159,7 +2165,7 @@ async function restoreProject(){
     if(st){
       if(st.rack){const n=normalize(st.rack);if(n){setRack(MAST,n.chain);P.master=n.master;}}
       if(st.song&&Array.isArray(st.song.mask)&&st.song.mask.length===12)SK=st.song;
-      const put=(o,v)=>{if(!v)return;for(const k of ['gain','pan','mute','solo','fx'])if(k in v)o[k]=v[k];o.tune=Object.assign(defTune(),v.tune||{});const n=normalize({chain:v.chain||[]});setRack(o.chain,n?n.chain:[]);};
+      const put=(o,v)=>{if(!v)return;for(const k of ['gain','pan','mute','solo','fx','dis'])if(k in v)o[k]=v[k];o.tune=Object.assign(defTune(),v.tune||{});const n=normalize({chain:v.chain||[]});setRack(o.chain,n?n.chain:[]);};
       put(CAM,st.cam);const map={cam:'cam'};
       for(const t of st.tracks||[]){
         const a=await DB.get(pk('trk:'+t.sk));if(!a||!a.chs||!a.chs.length)continue;
@@ -2182,7 +2188,7 @@ function touchIndex(){const e=PROJ.find(x=>x.id===curPid);if(!e||source!=='video
 function resetSession(){
   if(playing)pause();const was=restoring;restoring=true;
   for(const t of TRACKS.slice())removeTrack(t.id);
-  Object.assign(CAM,{gain:0,pan:0,mute:false,solo:false,fx:true,tune:defTune()});CAM.chain.length=0;selectRack('master');needPush=true;trim.a=0;trim.b=null;tuneSel='cam';openCh.clear();sepErr={};lastSaved='';saveWarned=false;
+  Object.assign(CAM,{gain:0,pan:0,mute:false,solo:false,dis:false,fx:true,tune:defTune()});CAM.chain.length=0;selectRack('master');needPush=true;trim.a=0;trim.b=null;tuneSel='cam';openCh.clear();sepErr={};lastSaved='';saveWarned=false;
   restoring=was;
 }
 function hideHome(){$('#home').hidden=true;$('#app').inert=false;const e=PROJ.find(x=>x.id===curPid);$('#appTitle').textContent=e&&source!=='demo'?e.name:'קונסולת וידאו';}
@@ -2298,7 +2304,7 @@ async function renderMix(onProg){
   const cs=camSource(),dur=curDur();if(!cs||!(dur>0))return null;
   const sr=cs.sr,S0=Math.round(trim.a*sr),N=Math.max(1,Math.round((trimB()-trim.a)*sr)),B=4096,all=[{o:CAM,chs:cs.chs,sr:cs.sr,off:0}];
   for(const t of TRACKS){const a=t.buf.getChannelData(0);all.push({o:t,chs:[a,t.buf.numberOfChannels>1?t.buf.getChannelData(1):a],sr:t.buf.sampleRate,off:t.off||0});}
-  const act=tuneChans().some(c=>c.tune.on),live=all.filter(c=>lvl(c.o)>0);
+  const act=tuneChans().some(c=>c.tune.on&&!c.dis),live=all.filter(c=>lvl(c.o)>0);
   for(const c of live){
     c.g=lvl(c.o);c.p=clampN(c.o.pan||0,-1,1);const x=(c.p<=0?c.p+1:c.p)*Math.PI/2;c.cx=Math.cos(x);c.sx=Math.sin(x);c.L=new Float32Array(B);c.R=new Float32Array(B);
     if(c.o.chain&&c.o.chain.some(x=>!x.bypass)){c.e=new Engine(sr);const cp=chanSnap(c.o);cp.compare=false;c.e.set(cp);c.el=new Float32Array(B);c.er=new Float32Array(B);}
@@ -2438,15 +2444,15 @@ function addTrack(name,buf,kind){
     off:0,gain:0,pan:0,mute:false,solo:false,fx:true,chain:[],tune:defTune(),sync:{state:'idle',msg:'עוד לא סונכרן. לחצו על "סנכרון לפי המצלמה".'},g:null,pn:null,src:null};
   if(kind==='file'||kind==='demo')openCh.add(tr.id);TRACKS.push(tr);saveTrackAudio(tr);ensureTrackNodes(tr);applyMix();trkClock=null;updateTrkCount();renderTracks();return tr;
 }
-function ensureTrackNodes(tr){if(!ctx||!tuneReady||tr.g)return;needPush=true;tr.tn=makeTuner(tr);tr.g=ctx.createGain();tr.pn=ctx.createStereoPanner?ctx.createStereoPanner():null;if(tr.pn)tr.g.connect(tr.pn);tr.fxn=makeChanFx(tr);tr.tn.connect(tr.fxn);tr.fxn.connect(tr.g);}
+function ensureTrackNodes(tr){if(!ctx||!tuneReady||tr.g)return;needPush=true;tr.tn=makeTuner(tr);tr.g=ctx.createGain();tr.pn=ctx.createStereoPanner?ctx.createStereoPanner():null;if(tr.pn)tr.g.connect(tr.pn);tr.tn.connect(tr.g);}
 function removeTrack(id){
   const i=TRACKS.findIndex(t=>t.id===id);if(i<0)return;const tr=TRACKS[i];
-  if(tr.src){try{tr.src.stop();}catch(_){}}if(tr.pn)tr.pn.disconnect();if(tr.g){tr.tn.disconnect();if(tr.fxn)tr.fxn.disconnect();tr.g.disconnect();}
+  if(tr.src){try{tr.src.stop();}catch(_){}}if(tr.pn)tr.pn.disconnect();if(tr.g){tr.tn.disconnect();if(tr.fxn)try{tr.fxn.disconnect();}catch(_){}tr.g.disconnect();}
   if(fxSel===id)selectRack('master');
   if(tr.sk&&!restoring&&curPid)DB.del(pk('trk:'+tr.sk)).catch(()=>{});
   TRACKS.splice(i,1);const src=tr.from&&chan(tr.from);if(src&&!stemsOf(src).length)src.mute=false;applyMix();updateTrkCount();renderTracks();tuneChanged();
 }
-const lvl=o=>(o.mute||((CAM.solo||TRACKS.some(t=>t.solo))&&!o.solo))?0:Math.pow(10,o.gain/20);
+const lvl=o=>(o.dis||o.mute||(((CAM.solo&&!CAM.dis)||TRACKS.some(t=>t.solo&&!t.dis))&&!o.solo))?0:Math.pow(10,o.gain/20);
 /* each channel feeds either the rack or the direct path to the master */
 function routeCh(o,node){if(!node)return;const to=o.fx===false?dryBus:bus;if(o._to===to)return;try{node.disconnect();}catch(_){}node.connect(to);o._to=to;}
 function applyMix(){
@@ -2460,7 +2466,7 @@ function startTracks(t){
   if(!ctx||!TRACKS.length){trkClock=null;return;}
   const when=ctx.currentTime+0.03;
   for(const tr of TRACKS){
-    ensureTrackNodes(tr);const pos=t-tr.off;if(pos>=tr.buf.duration)continue;
+    ensureTrackNodes(tr);const pos=t-tr.off;if(tr.dis||pos>=tr.buf.duration)continue;
     const s=ctx.createBufferSource();s.buffer=tr.buf;s.connect(tr.tn);
     if(pos>=0)s.start(when,pos);else s.start(when-pos,0);tr.src=s;
   }
@@ -2550,8 +2556,10 @@ const canSplit=c=>!c.stem&&c.kind!=='voice'&&c.kind!=='demo'&&!TRACKS.some(t=>t.
 function laneHTML(tr,isCam){
   const a='#'+tr.id+'.',st=tr.sync||{},open=openCh.has(tr.id),nm=esc(tr.name);
   const csw=(k,t,col,lbl)=>`<button type="button" class="chb" role="switch" aria-checked="false" data-p="${a+k}" style="--on:${col}" aria-label="${lbl} ${nm}">${t}</button>`;
+  const pow=`<button type="button" class="icb chpow" data-dis="${tr.id}" aria-pressed="${!tr.dis}" aria-label="${tr.dis?'הדלק':'כבה'} את הערוץ ${nm}"><svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 7a8 8 0 1 0 11.4 0"/></svg></button>`;
+  if(tr.dis)return `<div class="tl-row lane th-master dis" data-tid="${tr.id}" style="--tc:${tr.color}"><div class="ch-top"><b>${nm}</b><span class="distag">כבוי</span>${pow}</div></div>`;
   return `<div class="tl-row lane th-master${isCam?' cam':''}" data-tid="${tr.id}" style="--tc:${tr.color}">
-    <div class="ch-top"><b>${nm}</b><button type="button" class="icb chmore" data-more="${tr.id}" aria-expanded="${open}" aria-label="עוד הגדרות: ${nm}"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></div>
+    <div class="ch-top"><b>${nm}</b>${pow}<button type="button" class="icb chmore" data-more="${tr.id}" aria-expanded="${open}" aria-label="עוד הגדרות: ${nm}"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></div>
     <canvas class="lane-wave" data-tid="${tr.id}" aria-label="גל של ${nm}${isCam?'':'. גוררים לצדדים כדי להזיז בזמן'}"></canvas>
     <div class="ch-btns">${csw('mute','השתק','var(--led-r)','השתק:')}${csw('solo','סולו','var(--solo)','סולו:')}<button type="button" class="chb" data-rackof="${tr.id}" aria-pressed="${tr.chain.length>0}" style="--on:var(--amber)" aria-label="האפקטים של ${nm}">אפקטים${tr.chain.length?' · '+tr.chain.length:''}</button></div>
     <div class="ch-fad"><input type="range" class="fad" min="-60" max="12" step="0.5" data-p="${a}gain" aria-label="עוצמה: ${nm}"><output class="fo" data-zero="${a}gain" title="לחיצה מאפסת"></output></div>
@@ -2574,13 +2582,14 @@ function selectRack(id){
 function renderRackSel(){
   const el=document.getElementById('rackSel');if(!el)return;const o=fxSel==='master'?null:chan(fxSel);
   const chip=(id,name,col,n)=>`<button type="button" class="tch" role="radio" data-rack="${id}" aria-checked="${fxSel===id}" style="--tc:${col}"><i class="lane-dot"></i><b>${esc(name)}</b>${n?`<i class="cnt">${n}</i>`:''}</button>`;
-  el.innerHTML=`<div class="tchs" role="radiogroup" aria-label="על מה האפקטים פועלים">${chip('master','כל המיקס','var(--amber)',MAST.length)}${tuneChans().map(x=>chip(x.id,x.name,x.color,x.chain.length)).join('')}</div>`
+  el.innerHTML=`<div class="tchs" role="radiogroup" aria-label="על מה האפקטים פועלים">${chip('master','כל המיקס','var(--amber)',MAST.length)}${visChans().map(x=>chip(x.id,x.name,x.color,x.chain.length)).join('')}</div>`
     +(o?`<div class="rswitch"><span>הערוץ עובר גם דרך האפקטים של כל המיקס</span><button type="button" class="swt" role="switch" aria-checked="${o.fx!==false}" data-p="#${o.id}.fx" style="--voice:var(--amber)" aria-label="הערוץ ${esc(o.name)} עובר גם דרך האפקטים של כל המיקס"></button></div><p class="note">אלה האפקטים של הערוץ "${esc(o.name)}" בלבד. הם פועלים לפני הפיידר שלו.</p>`:'<p class="note">האפקטים כאן פועלים על כל הערוצים יחד, ובסופם המאסטר והלימיטר. לאפקטים על ערוץ אחד, בחרו אותו למעלה.</p>');
 }
 document.addEventListener('click',e=>{
   const t=e.target;if(!t.closest)return;
   const r=t.closest('[data-rack]');if(r){selectRack(r.dataset.rack);return;}
   const ro=t.closest('[data-rackof]');if(ro){setTab('fx');selectRack(ro.dataset.rackof);return;}
+  const ds=t.closest('[data-dis]');if(ds){const c=chan(ds.dataset.dis);if(!c)return;c.dis=!c.dis;if(c.dis){c.solo=false;if(fxSel===c.id)selectRack('master');if(tuneSel===c.id)tuneSel=(visChans()[0]||CAM).id;}trkClock=null;needPush=true;applyMix();tuneChanged();renderTracks();renderRackSel();const nb=document.querySelector(`[data-dis="${c.id}"]`);if(nb)nb.focus({preventScroll:true});return;}
   const sp=t.closest('[data-sep]');if(sp){const c=chan(sp.dataset.sep);if(c){tuneSel=c.id;separate(c,true);renderTracks();}}
 });
 function fxOnly(c){const all=tuneChans();return all.length>1&&c.fx!==false&&all.every(x=>x===c||x.fx===false);}
@@ -2745,6 +2754,7 @@ let advOpen=false;document.addEventListener('toggle',e=>{if(e.target&&e.target.i
 let tuneOpen=false,tuneSel='cam',tuneReady=false,tHist=[],tLast=null,keyMsg='';
 const chan=id=>id==='cam'?CAM:TRACKS.find(t=>t.id===id);
 const tuneChans=()=>[CAM,...TRACKS];
+const visChans=()=>tuneChans().filter(c=>!c.dis);
 function makeTuner(o){
   let node;
   const got=m=>{if(tuneOpen&&tuneSel===o.id){tLast=m;tHist.push({t:performance.now(),m:m.v?m.m:null,o:m.v?m.o:null});if(tHist.length>400)tHist.splice(0,100);}};
@@ -2758,20 +2768,20 @@ function makeTuner(o){
   return node;
 }
 function pushTune(){
-  if(!tuneReady)return;const act=tuneChans().some(c=>c.tune.on);
-  for(const c of tuneChans())if(c.tsend)c.tsend(Object.assign({},c.tune,{on:c.tune.on&&!compare,act,mask:SK.mask,a4:SK.a4}));
+  if(!tuneReady)return;const act=tuneChans().some(c=>c.tune.on&&!c.dis);
+  for(const c of tuneChans())if(c.tsend)c.tsend(Object.assign({},c.tune,{on:c.tune.on&&!compare&&!c.dis,act,mask:SK.mask,a4:SK.a4}));
 }
 function tuneChanged(){needPush=true;store.set('kv.song',SK);paintTuneBtn();if(tuneOpen)paintKeys();}
-function paintTuneBtn(){$('#tuneDot').classList.toggle('on',tuneChans().some(c=>c.tune.on));}
+function paintTuneBtn(){$('#tuneDot').classList.toggle('on',tuneChans().some(c=>c.tune.on&&!c.dis));}
 const midiName=n=>NOTES[((n%12)+12)%12]+(Math.floor(n/12)-1);
 function pianoHTML(){
   const W=[0,2,4,5,7,9,11],B=[[1,1],[3,2],[6,4],[8,5],[10,6]];
   return `<div class="piano" role="group" aria-label="הצלילים המותרים">${W.map(n=>`<button type="button" class="pk" data-note="${n}"><span>${NOTES[n]}</span></button>`).join('')}${B.map(([n,p])=>`<button type="button" class="pk bk" style="left:${(p/7*100).toFixed(2)}%" data-note="${n}"><span>${NOTES[n]}</span></button>`).join('')}</div>`;
 }
 function renderTune(){
-  if(!tuneOpen)return;let c=chan(tuneSel);if(!c){tuneSel='cam';c=CAM;}
+  if(!tuneOpen)return;let c=chan(tuneSel);if(!c||c.dis){c=visChans()[0];if(!c){$('#tuneBody').innerHTML='<p class="tl-empty">כל הערוצים כבויים. מדליקים ערוץ בלשונית ערוצים.</p>';return;}tuneSel=c.id;}
   const a='#'+c.id+'.tune.';
-  $('#tuneBody').innerHTML=`<div class="tchs" role="radiogroup" aria-label="איזה ערוץ לתקן">${tuneChans().map(x=>`<button type="button" class="tch" role="radio" data-tch="${x.id}" aria-checked="${x===c}" style="--tc:${x.color}"><i class="lane-dot"></i><b>${esc(x.name)}</b><i class="led${x.tune.on?' on':''}"></i></button>`).join('')}</div>
+  $('#tuneBody').innerHTML=`<div class="tchs" role="radiogroup" aria-label="איזה ערוץ לתקן">${visChans().map(x=>`<button type="button" class="tch" role="radio" data-tch="${x.id}" aria-checked="${x===c}" style="--tc:${x.color}"><i class="lane-dot"></i><b>${esc(x.name)}</b><i class="led${x.tune.on?' on':''}"></i></button>`).join('')}</div>
   <div class="quick"><button type="button" class="chb" role="switch" aria-checked="false" data-p="#${c.id}.solo" style="--on:var(--solo)">סולו</button><button type="button" class="chb" data-rackof="${c.id}" aria-pressed="${c.chain.length>0}" style="--on:var(--amber)">האפקטים של הערוץ${c.chain.length?' · '+c.chain.length:''}</button></div>
   ${sepCard(c)}
   ${source==='demo'&&!TRACKS.some(t=>t.kind==='voice')?'<button type="button" class="btn" id="tuneDemo">נסה על שירה מזויפת לדוגמה</button>':''}
@@ -2881,8 +2891,10 @@ function frame(ts){
   requestAnimationFrame(frame);
 }
 paintTrim();vid.addEventListener('loadedmetadata',paintTrim);
-/* phone: once the pane is scrolled, the picture folds away; it returns at the top */
-(()=>{const pn=$('#panes'),ap=$('#app');pn.addEventListener('scroll',()=>{const y=pn.scrollTop;if(!ap.classList.contains('compact')){if(y>48)ap.classList.add('compact');}else if(y<=2)ap.classList.remove('compact');},{passive:true});})();
+/* phone: the picture is the first thing inside the scrolling pane, so it simply scrolls away */
+(()=>{const sc=document.querySelector('.screen'),st=document.querySelector('.stage'),pn=$('#panes'),mq=matchMedia('(max-width:899px)');
+  const place=()=>{if(mq.matches){if(sc.parentNode!==pn)pn.prepend(sc);}else if(sc.parentNode!==st)st.prepend(sc);};
+  place();if(mq.addEventListener)mq.addEventListener('change',place);else if(mq.addListener)mq.addListener(place);})();
 renderChainPresets();renderChain();renderEditor();paintTuneBtn();renderFxRoute();setTab('tracks');
 requestAnimationFrame(frame);
 bootHome();
