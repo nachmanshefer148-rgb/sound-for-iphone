@@ -2411,13 +2411,18 @@ async function renderMix(onProg){
     for(let i=0;i<n;i++){const q=q0+(pos+i)*ratio,k=Math.floor(q);if(k>=0&&k<len){const t=q-k;L[i]=h(a,k,t);R[i]=h(b,k,t);}else{L[i]=0;R[i]=0;}}
   };
   const eng=new Engine(sr),snap=snapshot();snap.compare=false;eng.set(snap);
-  const D=act?Math.round(sr*0.022):0,total=N+D,oL=new Float32Array(N),oR=new Float32Array(N);
+  /* delay compensation, export only: every device that looks ahead (noise and reverb reduction: 512 samples each; the limiter: 1.5 ms;
+     auto-tune: 22 ms) is measured, and each channel is read that much earlier, so everything lands exactly on its place in the picture */
+  const latOf=ch=>(ch||[]).reduce((a,x)=>a+(!x.bypass&&(x.type==='denoise'||x.type==='dereverb')?512:0),0);
+  const mLat=latOf(MAST),lLat=P.master.on!==false&&P.master.limiter?Math.max(8,Math.round(sr*0.0015)):0;let PRE=0;
+  for(const c of live){c.lat=latOf(c.o.chain)+(c.o.fx===false?0:mLat);if(c.lat>PRE)PRE=c.lat;}
+  const D=(act?Math.round(sr*0.022):0)+lLat,total=N+D,oL=new Float32Array(N),oR=new Float32Array(N);
   const wL=new Float32Array(B),wR=new Float32Array(B),dL=new Float32Array(B),dR=new Float32Array(B),eL=new Float32Array(B),eR=new Float32Array(B);
   let last=performance.now();
-  for(let pos=0;pos<total;pos+=B){
+  for(let pos=-PRE;pos<total;pos+=B){
     const n=Math.min(B,total-pos);wL.fill(0);wR.fill(0);dL.fill(0);dR.fill(0);
     for(const c of live){
-      read(c,pos+S0,n);let a=c.L,b=c.R;if(c.t){c.t.process(c.L,c.R,c.tl,c.tr,n);a=c.tl;b=c.tr;}
+      read(c,pos+S0+c.lat,n);let a=c.L,b=c.R;if(c.t){c.t.process(c.L,c.R,c.tl,c.tr,n);a=c.tl;b=c.tr;}
       if(c.e){c.e.process(a,b,c.el,c.er,n);a=c.el;b=c.er;}
       const tl=c.o.fx===false?dL:wL,tr=c.o.fx===false?dR:wR,g=c.g,cx=c.cx,sx=c.sx;
       if(c.p<=0)for(let i=0;i<n;i++){const l=a[i],r=b[i];tl[i]+=(l+r*cx)*g;tr[i]+=r*sx*g;}
@@ -2425,7 +2430,7 @@ async function renderMix(onProg){
     }
     eng.process(wL,wR,eL,eR,n,dL,dR);
     for(let i=0;i<n;i++){const k=pos+i-D;if(k>=0&&k<N){oL[k]=eL[i];oR[k]=eR[i];}}
-    if(performance.now()-last>50){if(onProg)onProg(pos/total);await new Promise(r=>setTimeout(r,0));last=performance.now();if(!exporting)return null;}
+    if(performance.now()-last>50){if(onProg)onProg(Math.max(0,pos)/total);await new Promise(r=>setTimeout(r,0));last=performance.now();if(!exporting)return null;}
   }
   return {L:oL,R:oR,sr};
 }
