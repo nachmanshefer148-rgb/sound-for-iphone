@@ -482,6 +482,8 @@ select,.btn,.save-row input{border-radius:12px;box-shadow:var(--edge);font-weigh
 .export .lufs output:first-child{color:var(--amber)}.export .prog i,.prog i{background:var(--grad)}
 .installbar{box-shadow:inset 0 0 0 1px rgba(63,208,255,.25)}
 #trkAdd{flex:1 1 140px}
+.u-body{grid-template-columns:auto minmax(0,1fr) auto auto auto;gap:8px}.u-more{width:36px;height:40px;background:none;box-shadow:none;color:var(--muted)}.u-more[aria-expanded=true]{color:var(--amber);background:var(--amber-soft)}.u-more svg{stroke-width:3}
+.u-menu{display:grid;gap:10px;margin:8px 0 4px;padding:12px;border-radius:14px;background:var(--lcd-bg);box-shadow:inset 0 0 0 1px var(--line)}.u-menu.row{display:flex;flex-wrap:wrap;gap:8px}.u-menu.row .btn{flex:1 1 auto}.u-menu .picker{padding:0}.u-menu .note{margin:0}
 .home{position:fixed;inset:0;z-index:30;overflow-y:auto;-webkit-overflow-scrolling:touch;background:radial-gradient(120% 55% at 50% -8%,#16273c 0,var(--room) 62%) var(--room);padding:calc(env(safe-area-inset-top,0px) + 28px) max(16px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 32px) max(16px,env(safe-area-inset-left,0px))}
 .home-in{max-width:560px;margin-inline:auto;display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
 .home header h1{margin:0;font-size:30px;font-weight:700;letter-spacing:-.02em}.home header p{margin:4px 0 8px;color:var(--muted);font-size:16px}
@@ -1691,13 +1693,17 @@ const dn=`<svg viewBox="0 0 10 10"><path d="M1 3l4 4 4-4" stroke="currentColor" 
 const ULED=['#55e07a','#55e07a','#ffcf3f','#ffb347','#ff4f3f'];
 const ledsHTML=id=>`<span class="u-leds" id="mini-${id}" aria-hidden="true">${ULED.map(c=>`<i style="--c:${c}"></i>`).join('')}</span>`;
 function displayName(inst){const same=P.chain.filter(c=>c.type===inst.type);return DEV[inst.type].name+(same.length>1?' '+(same.indexOf(inst)+1):'');}
+let rowMenu=null,swapFor=null;
 function renderChain(){
-  const o=P.chain;
+  const o=P.chain;if(rowMenu&&!o.some(c=>c.id===rowMenu)){rowMenu=null;swapFor=null;}
   let h=o.map((c,i)=>{const d=DEV[c.type],nm=esc(displayName(c));return `<li class="unit ${themeOf(c)}${c.bypass?' off':''}${sel===c.id?' sel':''}" data-id="${c.id}"><span class="ear"></span><div class="u-body">
     <div class="ord"><button type="button" data-mv="-1" aria-label="הזז את ${nm} למעלה" ${i===0?'disabled':''}>${up}</button><button type="button" data-mv="1" aria-label="הזז את ${nm} למטה" ${i===o.length-1?'disabled':''}>${dn}</button></div>
     <button type="button" class="rname" data-sel="${c.id}"><span class="mdl">KV ${modelOf(c)}</span><b>${nm}</b><span class="sum" id="sum-${c.id}"></span></button>
     ${d.meter?ledsHTML(c.id):'<span></span>'}
-    <button type="button" class="hb u-in" role="switch" aria-checked="${!c.bypass}" data-byp="${c.id}" aria-label="${nm} פעיל">פעיל</button></div><span class="ear"></span></li>`;}).join('');
+    <button type="button" class="hb u-in" role="switch" aria-checked="${!c.bypass}" data-byp="${c.id}" aria-label="${nm} פעיל">פעיל</button>
+    <button type="button" class="icb u-more" data-rowmenu="${c.id}" aria-expanded="${rowMenu===c.id}" aria-label="עוד פעולות: ${nm}"><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button></div><span class="ear"></span>
+    ${rowMenu===c.id?(swapFor===c.id?`<div class="u-menu"><p class="note">במה להחליף את ${nm}?</p><div class="picker">${ORDER.filter(t=>t!==c.type).map(t=>`<button type="button" class="pick ${t==='comp'?'th-comp-vca':'th-'+t}" data-swap="${t}"><b>${DEV[t].name}</b><span class="d">${DEV[t].desc}</span></button>`).join('')}</div><button type="button" class="btn sm" data-rowmenu="${c.id}">ביטול</button></div>`
+      :`<div class="u-menu row"><button type="button" class="btn sm" data-rowact="swap">החלף במכשיר אחר</button><button type="button" class="btn sm" data-rowact="dup">שכפל</button><button type="button" class="btn sm danger" data-rowact="del">מחק</button></div>`):''}</li>`;}).join('');
   const full=o.length>=MAXI;
   h+=`<li class="slot">${full?`<p class="note">הרק מלא: עד ${MAXI} מכשירים.</p>`:`<button type="button" id="addBtn" aria-expanded="${pickerOpen}">${pickerOpen?'סגור את קטלוג המכשירים':'+ הוסף מכשיר לרק'}</button>
     <div class="picker" ${pickerOpen?'':'hidden'}>${ORDER.map(t=>`<button type="button" class="pick ${t==='comp'?'th-comp-vca':'th-'+t}" data-add="${t}"><span class="pf">KV ${t==='comp'?'COMP':MODEL[t]}<i class="led on"></i></span><b>${DEV[t].name}</b><span class="d">${DEV[t].desc}</span></button>`).join('')}</div>`}</li>`;
@@ -1793,6 +1799,18 @@ $('#devDel').addEventListener('click',()=>{
   updatePresetSelect();commit();
 });
 
+/* ---------- actions on a device straight from the list: replace, duplicate, delete ---------- */
+document.addEventListener('click',e=>{
+  const t=e.target;if(!t.closest)return;
+  const rm=t.closest('[data-rowmenu]');if(rm){const id=rm.dataset.rowmenu;rowMenu=rowMenu===id&&!swapFor?null:id;swapFor=null;renderChain();const b=document.querySelector(`.u-more[data-rowmenu="${id}"]`);if(b)b.focus({preventScroll:true});return;}
+  const sw=t.closest('[data-swap]');
+  if(sw&&swapFor){const i=P.chain.findIndex(c=>c.id===swapFor);if(i<0)return;const old=P.chain[i],n=makeInst(sw.dataset.swap,DEV[sw.dataset.swap].presets[0][0]);n.bypass=old.bypass;P.chain[i]=n;if(sel===old.id)sel=n.id;rowMenu=null;swapFor=null;renderChain();renderEditor();commit();return;}
+  const ra=t.closest('[data-rowact]');if(!ra||!rowMenu)return;const i=P.chain.findIndex(c=>c.id===rowMenu);if(i<0)return;const act=ra.dataset.rowact;
+  if(act==='swap'){swapFor=rowMenu;renderChain();return;}
+  if(act==='dup'){if(P.chain.length>=MAXI){ra.textContent='הרשימה מלאה';return;}const c=clone(P.chain[i]);c.id=uid();P.chain.splice(i+1,0,c);rowMenu=null;renderChain();commit();return;}
+  if(act==='del'){if(ra.dataset.armed!=='1'){ra.dataset.armed='1';ra.textContent='לחצו שוב למחיקה';setTimeout(()=>{if(ra.isConnected){ra.dataset.armed='0';ra.textContent='מחק';}},3000);return;}
+    const id=rowMenu;P.chain.splice(i,1);rowMenu=null;if(sel===id){sel=P.chain[i]?P.chain[i].id:(P.chain[i-1]?P.chain[i-1].id:(fxSel==='master'?'master':null));$('#app').classList.remove('fxedit');}renderChain();renderEditor();commit();}
+});
 /* ---------- insert actions ---------- */
 let armTimer=null;
 function disarmRemove(){const b=$('#devRemove');b.dataset.armed='0';b.textContent='הסר';clearTimeout(armTimer);}
