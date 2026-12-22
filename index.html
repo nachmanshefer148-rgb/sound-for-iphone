@@ -1102,7 +1102,7 @@ function DSPModule(){
       }
       for(const id in this.inst)if(!keep[id])delete this.inst[id];
       this.chain=p.chain.filter(c=>CLS[c.type]).map(c=>({id:c.id,bypass:!!c.bypass}));
-      const m=p.master;this.lim.set(m.ceiling);this.limOn=!!m.limiter;this.ig=UN(m.inGain);this.og=UN(m.outGain);
+      const m=p.master,on=m.on!==false;this.lim.set(m.ceiling);this.limOn=on&&!!m.limiter;this.ig=on?UN(m.inGain):1;this.og=on?UN(m.outGain):1;
     }
     resetLoud(){this.loud.reset();this.tpMax=0;this.integ=-Infinity;}
     tp(h,x){
@@ -1408,7 +1408,7 @@ function makeInst(type,presetName){
   if(presetName){const k=d.presets.findIndex(x=>x[0]===presetName);if(k>=0){p=deepMerge(d.def(),clone(d.presets[k][1]));preset=presetName;ref='b:'+k;}}
   return {id:uid(),type,bypass:false,p,preset,presetRef:ref,dirty:false};
 }
-const defMaster=()=>({inGain:0,outGain:0,ceiling:-1,limiter:true,target:-14});
+const defMaster=()=>({on:true,inGain:0,outGain:0,ceiling:-1,limiter:true,target:-14});
 const CHAIN_PRESETS=[
   {name:'הופעה חיה',chain:[['eq','מיקס חי'],['comp','VCA כללי'],['reverb','אולם גדול'],['delay','פינג־פונג מנוקד']]},
   {name:'דיבור לרשתות',chain:[['gate','מרחיב לדיבור'],['eq','קול: נוכחות ובהירות'],['deess','קול גברי'],['comp','ווקאל אופטי חלק']],master:{outGain:1}},
@@ -1517,16 +1517,16 @@ function renderChain(){
   const full=o.length>=MAXI;
   h+=`<li class="slot">${full?`<p class="note">הרק מלא: עד ${MAXI} מכשירים.</p>`:`<button type="button" id="addBtn" aria-expanded="${pickerOpen}">${pickerOpen?'סגור את קטלוג המכשירים':'+ הוסף מכשיר לרק'}</button>
     <div class="picker" ${pickerOpen?'':'hidden'}>${ORDER.map(t=>`<button type="button" class="pick ${t==='comp'?'th-comp-vca':'th-'+t}" data-add="${t}"><span class="pf">KV ${t==='comp'?'COMP':MODEL[t]}<i class="led on"></i></span><b>${DEV[t].name}</b><span class="d">${DEV[t].desc}</span></button>`).join('')}</div>`}</li>`;
-  h+=`<li class="unit th-master${P.master.limiter?'':' off'}${sel==='master'?' sel':''}" data-id="master"><span class="ear"></span><div class="u-body">
+  h+=`<li class="unit th-master${P.master.on!==false?'':' off'}${sel==='master'?' sel':''}" data-id="master"><span class="ear"></span><div class="u-body">
     <div class="ord"><span class="pin">END</span></div>
     <button type="button" class="rname" data-sel="master"><span class="mdl">KV MASTER</span><b>מאסטר ולימיטר</b><span class="sum" id="sum-master"></span></button>
     ${ledsHTML('master')}
-    <button type="button" class="hb u-in" role="switch" aria-checked="${P.master.limiter}" data-byp="limiter" aria-label="לימיטר פעיל">פעיל</button></div><span class="ear"></span></li>`;
+    <button type="button" class="hb u-in" role="switch" aria-checked="${P.master.on!==false}" data-byp="master" aria-label="מאסטר פעיל">פעיל</button></div><span class="ear"></span></li>`;
   $('#chain').innerHTML=h;updateSums();
 }
 function updateSums(){
   for(const c of P.chain){const el=document.getElementById('sum-'+c.id);if(el)el.textContent=(c.preset?c.preset+(c.dirty?'*':'')+' · ':'')+DEV[c.type].sum(c.p);}
-  const m=document.getElementById('sum-master');if(m)m.textContent=`תקרה ${F.dbfs(P.master.ceiling)}${P.master.outGain?' · Output '+F.db(P.master.outGain):''}`;
+  const m=document.getElementById('sum-master');if(m)m.textContent=P.master.on===false?'כבוי: בלי Input, Output ולימיטר':`${P.master.limiter?'תקרה '+F.dbfs(P.master.ceiling):'לימיטר כבוי'}${P.master.inGain?' · Input '+F.db(P.master.inGain):''}${P.master.outGain?' · Output '+F.db(P.master.outGain):''}`;
 }
 
 /* ---------- faceplate ---------- */
@@ -1543,9 +1543,9 @@ function renderEditor(){
   const inst=byId(sel),face=$('#face');
   $('#devSaveRow').hidden=true;disarmRemove();needles={};
   if(!inst){
-    sel='master';$('#dTools').hidden=true;face.className='face th-master';
-    face.innerHTML=head('מאסטר ולימיטר','MASTER',P.master.limiter)+masterFace();
-    $('#hint').textContent='ה־VU מכויל כך ש־0 = ‎−18 dBFS. הלימיטר בסוף השרשרת מונע קליפינג בייצוא.'+KNOB_HINT;
+    sel='master';$('#dTools').hidden=true;face.className='face th-master'+(P.master.on===false?' byp':'');
+    face.innerHTML=head('מאסטר ולימיטר','MASTER',P.master.on!==false)+masterFace();
+    $('#hint').textContent='המתג "פעיל" ברשימת האפקטים מכבה את כל המאסטר: Input, Output והלימיטר. המתג LIMIT מכבה רק את הלימיטר, וה־Input וה־Output ממשיכים לשנות את העוצמה. ה־VU מכויל כך ש־0 = ‎−18 dBFS.'+KNOB_HINT;
   }else{
     const d=DEV[inst.type];if(inst.type==='eq'&&lastEqId!==inst.id){selBand=1;lastEqId=inst.id;}
     $('#dTools').hidden=false;face.className='face '+themeOf(inst)+(inst.bypass?' byp':'');
@@ -1647,7 +1647,7 @@ function changed(path){
     if(re)renderEditor();else if(t==='reverb'&&sub==='type')syncCtl($('#face'));
     updateLCD();updateField();
   }
-  if(path==='master.limiter'){renderChain();renderEditor();}
+  if(path==='master.limiter'){renderChain();renderEditor();}else if(path.startsWith('master.'))updateSums();
   commit();
 }
 document.addEventListener('click',e=>{
@@ -1659,10 +1659,10 @@ document.addEventListener('click',e=>{
   const by=t.closest('[data-byp]');
   if(by){
     const k=by.dataset.byp;let on;
-    if(k==='limiter'){P.master.limiter=!P.master.limiter;on=P.master.limiter;}
+    if(k==='master'){P.master.on=P.master.on===false;on=P.master.on;}
     else{const inst=byId(k);if(!inst)return;inst.bypass=!inst.bypass;on=!inst.bypass;}
     by.setAttribute('aria-checked',String(on));by.closest('.unit').classList.toggle('off',!on);
-    if(sel===k||(k==='limiter'&&sel==='master'))renderEditor();
+    if(sel===k)renderEditor();
     commit();return;
   }
   const bc=t.closest('[data-band]');
@@ -1944,13 +1944,13 @@ function drawMeters(now){
   }
   lastM.act={};
   disp.lim=Math.max(lastM.lim,disp.lim*0.85);lastM.lim=0;
-  setCount(document.getElementById('mini-master'),P.master.limiter&&!compare?Math.ceil(clampN(disp.lim/8,0,1)*5-0.2):0);
+  setCount(document.getElementById('mini-master'),P.master.on!==false&&P.master.limiter&&!compare?Math.ceil(clampN(disp.lim/8,0,1)*5-0.2):0);
   $('#tallyLed').classList.toggle('on',playing);$('#tallyTxt').textContent=compare?'SOURCE':'PROCESSED';
   faceMeters(now);
 }
 function faceMeters(now){
   const inst=byId(sel),face=$('#face'),lad=document.getElementById('lad');
-  if(!inst){needle('vuL','vu',disp.vl);needle('vuR','vu',disp.vr);if(lad)setLadder(lad,P.master.limiter&&!compare?disp.lim:0);return;}
+  if(!inst){needle('vuL','vu',disp.vl);needle('vuR','vu',disp.vr);if(lad)setLadder(lad,P.master.on!==false&&P.master.limiter&&!compare?disp.lim:0);return;}
   const live=playing&&!inst.bypass&&!compare,v=inst.bypass||compare?0:(dispAct[inst.id]||0);
   if(lad)setLadder(lad,v);
   if(inst.type==='comp'&&inst.p.model==='opto')needle('vuGR','gr',v);
